@@ -1,0 +1,134 @@
+{
+  "version": "1.2",
+  "title": "我记得（Level 1 独立图层与动态相框底座）",
+  "artist": "赵雷 / 翻唱视觉底座",
+  "story_concept": "淡青水彩孤舟 → 暖杏夕阳炊烟屋檐 → 暖光大树拥抱剪影 → 暮蓝星河远灯，4 层独立解耦架构。",
+  "aspect_ratio": "9:16",
+  "fps": 30,
+  "duration": 16.0,
+  "audio_path": "assets/media/demo_chord.wav",
+  "singer": {
+    "source_video": null,
+    "avatar_image": null,
+    "driven_video": null,
+    "clip_start": 0.0,
+    "polaroid_caption": "♪ 我记得",
+    "top_capsule_text": "♪ 我记得"
+  },
+  "style": {
+    "style_name": "japanese_healing_watercolor",
+    "show_polaroid": true,
+    "show_vinyl": true,
+    "vinyl_spin_rpm": 2.8,
+    "show_top_capsule": true,
+    "polaroid_tilt_deg": -2.2,
+    "frame_fade_sec": 0.45,
+    "frame_float_px": 4.0,
+    "ken_burns_zoom": 0.04,
+    "crossfade_sec": 0.85,
+    "paper_texture_opacity": 0.13,
+    "warmth": 0.045,
+    "bottom_gradient_alpha": 96,
+    "bloom_opacity": 0.16,
+    "bloom_sigma": 18.0,
+    "dust_opacity": 0.32,
+    "vignette": true,
+    "font_name": "STSong",
+    "font_size": null,
+    "lyric_spacing": 6,
+    "lyric_blur": 1.2,
+    "lyric_fade_ms": 480
+  },
+  "lyrics": [
+    {
+      "index": 0,
+      "start": 0.4,
+      "end": 3.7,
+      "text": "我记得  船桨划过淡青色的海面",
+      "words": []
+    },
+    {
+      "index": 1,
+      "start": 4.3,
+      "end": 7.7,
+      "text": "夕阳落满屋檐  炊烟唤我回家",
+      "words": []
+    },
+    {
+      "index": 2,
+      "start": 8.3,
+      "end": 11.7,
+      "text": "时空是个圆圈  直行或是转弯",
+      "words": []
+    },
+    {
+      "index": 3,
+      "start": 12.3,
+      "end": 15.6,
+      "text": "我们最终都会相见  在星河另一端",
+      "words": []
+    }
+  ],
+  "shots": [
+    {
+      "id": "shot_01",
+      "start": 0.0,
+      "end": 4.0,
+      "lyric_text": "我记得 船桨划过淡青色的海面",
+      "scene_description_zh": "淡青蓝水彩云海与平静水面，中右一叶孤舟，上方大面积水彩留白",
+      "prompt_en": "japanese healing watercolor illustration, vast pale cerulean sky upper half negative space, calm misty sea, tiny wooden lone boat on lower right, soft paper texture, studio ghibli mood",
+      "mood_color": "#B8C8E8",
+      "camera_motion": "zoom_in",
+      "visual_mode": "ken_burns",
+      "frame_position": "bottom_left",
+      "image_path": "assets/shots/shot_01.png",
+      "video_path": null,
+      "seed": null
+    },
+    {
+      "id": "shot_02",
+      "start": 4.0,
+      "end": 8.0,
+      "lyric_text": "夕阳落满屋檐 炊烟唤我回家",
+      "scene_description_zh": "暖杏夕阳偏左照亮炊烟屋檐，相框优雅换位至右下安全区",
+      "prompt_en": "japanese healing watercolor anime landscape, wide warm apricot golden sunset sky top half empty space, small town tiled roofs silhouette lower middle, gentle chimney smoke, nostalgic warm glow",
+      "mood_color": "#F6CFA0",
+      "camera_motion": "pan_right",
+      "visual_mode": "ken_burns",
+      "frame_position": "bottom_right",
+      "image_path": "assets/shots/shot_02.png",
+      "video_path": null,
+      "seed": null
+    },
+    {
+      "id": "shot_03",
+      "start": 8.0,
+      "end": 12.0,
+      "lyric_text": "时空是个圆圈 直行或是转弯",
+      "scene_description_zh": "副歌情感高潮：暖光大树下拥抱背影剪影，相框柔和隐藏留给纯故事意境",
+      "prompt_en": "japanese healing watercolor storybook, airy warm ivory sky top half, gentle painterly tree on right, mother and child silhouette holding hands beneath tree, floating golden leaves, low saturation",
+      "mood_color": "#E8CEAA",
+      "camera_motion": "zoom_in",
+      "visual_mode": "ken_burns",
+      "frame_position": "hidden",
+      "image_path": "assets/shots/shot_03.png",
+      "video_path": null,
+      "seed": null
+    },
+    {
+      "id": "shot_04",
+      "start": 12.0,
+      "end": 16.0,
+      "lyric_text": "我们最终都会相见 在星河另一端",
+      "scene_description_zh": "深蓝暮色星河与粉白地平线微光，相框 1.18x 居中特写回归收尾",
+      "prompt_en": "japanese healing watercolor anime night sky, vast indigo starry milky way upper half, soft violet twilight clouds, pink white horizon glow, single warm golden cottage light in distance",
+      "mood_color": "#6E82B4",
+      "camera_motion": "zoom_out",
+      "visual_mode": "ken_burns",
+      "frame_position": "center_focus",
+      "image_path": "assets/shots/shot_04.png",
+      "video_path": null,
+      "seed": null
+    }
+  ]
+}
