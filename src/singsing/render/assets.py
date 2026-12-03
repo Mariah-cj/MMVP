@@ -212,8 +212,9 @@ def generate_polaroid_layer_assets(
     cache_dir.mkdir(parents=True, exist_ok=True)
     p = preset.polaroid
 
-    # 紧凑局部画布尺寸（偶数）：四周留足投影、胶带、-2.2° 旋转和右探黑胶空间
-    pad_l, pad_r, pad_t, pad_b = 64, 164, 64, 64
+    # 紧凑局部画布尺寸（偶数）：四周与右侧按黑胶半径动态留足投影、胶带、微倾角与右探黑胶空间
+    vinyl_r_est = int(p.inner_h * 0.48)
+    pad_l, pad_r, pad_t, pad_b = 76, max(164, vinyl_r_est + 44), 76, 76
     layer_w = (p.card_w + pad_l + pad_r + 1) & ~1
     layer_h = (p.card_h + pad_t + pad_b + 1) & ~1
     card_x0 = pad_l
@@ -343,8 +344,18 @@ def generate_polaroid_layer_assets(
 
     local.alpha_composite(card_textured, dest=(card_x0, card_y0))
 
-    # 1.5 顶部撕纸和纸胶带
-    tape = _draw_torn_washi_tape(width=int(p.card_w * 0.34), height=28)
+    # 镂空态必须在合成外阴影后的 local 上同步清零内视窗 Alpha，防止卡片投影遮暗人物画面
+    if not blank_placeholder:
+        l_arr = np.array(local)
+        iy1 = card_y0 + p.pad_top
+        ix1 = card_x0 + p.pad_x
+        l_arr[iy1 : iy1 + p.inner_h, ix1 : ix1 + p.inner_w, 3] = 0
+        local = Image.fromarray(l_arr, mode="RGBA")
+
+    # 1.5 顶部撕纸和纸胶带（随卡片宽度等比放大）
+    tape_w = max(116, int(p.card_w * 0.34))
+    tape_h = max(28, int(round(tape_w * 0.24)))
+    tape = _draw_torn_washi_tape(width=tape_w, height=tape_h)
     tape_cx = card_x0 + p.card_w // 2
     tape_cy = card_y0 + 3
     local.alpha_composite(tape, dest=(tape_cx - tape.width // 2, tape_cy - tape.height // 2))
@@ -582,6 +593,55 @@ def ensure_shared_textures(
         generate_golden_dust_video(preset, dust_path)
 
     return paper_path, grad_path, (dust_path if need_dust else None)
+
+
+def generate_stage_center_mask(side: int, out_path: Path, feather_px: int = 34) -> Path:
+    """生成用于 STAGE_CENTER 无框主角大特写的柔和圆角水彩羽化 Alpha 遮罩。"""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    yy, xx = np.mgrid[0:side, 0:side].astype(np.float32)
+    half = side / 2.0
+    margin = float(feather_px)
+    rx = max(16.0, half - margin)
+    corner_r = min(72.0, side * 0.14)
+    inner_x = rx - corner_r
+    inner_y = rx - corner_r
+
+    qx = np.maximum(np.abs(xx - half) - inner_x, 0.0)
+    qy = np.maximum(np.abs(yy - half) - inner_y, 0.0)
+    sdf = np.sqrt(qx * qx + qy * qy) - corner_r
+
+    # 平滑渐隐过渡，边缘自然融进暖象牙水彩纸空白背景
+    alpha = np.clip(1.0 - sdf / max(1.0, margin * 0.85), 0.0, 1.0)
+    alpha = (alpha * alpha * (3.0 - 2.0 * alpha)) * 255.0
+
+    rgba = np.full((side, side, 4), 255, dtype=np.uint8)
+    rgba[:, :, 3] = alpha.astype(np.uint8)
+    Image.fromarray(rgba, mode="RGBA").save(out_path)
+    return out_path
+
+
+def generate_blank_watercolor_backdrop(
+    width: int,
+    height: int,
+    out_path: Path,
+    seed: int = 77,
+    base_rgb: tuple[float, float, float] = (245.0, 240.0, 221.0),
+) -> Path:
+    """生成干净暖象牙白水彩空白故事底图（色温对齐内置猪猪侠纸白底色，无中心局部光晕以防边缘色差）。"""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    y = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+
+    # 保持均匀温和暖象牙纸基色，仅做极轻微上下晕染渐变，消除中心/外环交界亮度断层
+    r0, g0, b0 = base_rgb
+    img = np.zeros((height, width, 3), dtype=np.float32)
+    img[:, :, 0] = r0 - 4.0 * np.abs(y - 0.44)
+    img[:, :, 1] = g0 - 4.5 * np.abs(y - 0.44)
+    img[:, :, 2] = b0 - 5.5 * np.abs(y - 0.44)
+
+    img = _apply_soft_watercolor_wash(img, seed=seed, strength=3.0)
+    pil = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), mode="RGB")
+    pil.save(out_path, quality=96)
+    return out_path
 
 
 # =====================================================================

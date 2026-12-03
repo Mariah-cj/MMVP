@@ -1,0 +1,1639 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>翻唱视频工作台</title>
+  <style>
+    :root {
+      --bg: #f6f2e8;
+      --card: #fffdf8;
+      --border: #e2d6be;
+      --ink: #35271b;
+      --muted: #786653;
+      --accent: #b86a37;
+      --accent-soft: #f5e6d3;
+      --ok: #2c7a4b;
+      --ok-soft: #e6f4ec;
+      --danger: #a43423;
+      --shadow: 0 4px 14px rgba(53, 39, 27, 0.05);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 25;
+    }
+    .brand-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #f5efe2;
+      color: var(--ink);
+      border: 1px solid var(--border);
+    }
+    .status-pill.ready {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: #b9dfc8;
+    }
+    .top-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .switch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 13px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .workspace {
+      max-width: 1500px;
+      margin: 18px auto;
+      padding: 0 20px 44px;
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(340px, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 1040px) {
+      .workspace { grid-template-columns: 1fr; }
+      .right-sidebar { position: static !important; }
+      .shots-stream { max-height: none !important; }
+    }
+    .left-main {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+    .right-sidebar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+      position: sticky;
+      top: 74px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+      position: relative;
+      transition: opacity 0.2s ease;
+    }
+    .panel.section-locked {
+      opacity: 0.62;
+    }
+    .gate-banner {
+      display: none;
+      margin-bottom: 10px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: #fff4e5;
+      border: 1px solid #ecc69b;
+      color: #8f4e17;
+      font-size: 12px;
+    }
+    .panel.section-locked .gate-banner { display: block; }
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .panel-head h3 { margin: 0; font-size: 16px; }
+    .step-chip {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #f5efe2;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .step-chip.done {
+      background: var(--ok-soft);
+      border-color: #b9dfc8;
+      color: var(--ok);
+    }
+    .input-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .upload-box {
+      background: #faf6eb;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    label.field-label {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin: 8px 0 4px;
+    }
+    .textarea-wrap { position: relative; }
+    textarea.wx-input {
+      width: 100%;
+      min-height: 78px;
+      max-height: 220px;
+      padding: 9px 12px 36px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 13px;
+      font-family: inherit;
+      line-height: 1.55;
+      resize: vertical;
+      overflow-y: auto;
+      word-break: break-word;
+    }
+    textarea.wx-plain {
+      width: 100%;
+      min-height: 74px;
+      max-height: 220px;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 13px;
+      font-family: inherit;
+      line-height: 1.55;
+      resize: vertical;
+      overflow-y: auto;
+    }
+    textarea:focus, select:focus, input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .expand-btn {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--accent);
+      background: #fffaf3;
+      color: var(--accent);
+      cursor: pointer;
+    }
+    .expand-btn:hover:not(:disabled) { background: var(--accent-soft); }
+    select, input[type="text"], input[type="number"] {
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 13px;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    button {
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      cursor: pointer;
+      font-size: 13px;
+      transition: background 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: #f8f1e4; }
+    button.primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    button.primary:hover:not(:disabled) { background: #a35a2b; }
+    button.danger {
+      background: #fff1ee;
+      color: var(--danger);
+      border-color: #e6b8af;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    .slider-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+    }
+    /* 成片实机试看：4 种横竖屏预设自适应比例 + 旁侧双按钮 */
+    .preview-layout {
+      display: grid;
+      grid-template-columns: auto minmax(240px, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 720px) {
+      .preview-layout { grid-template-columns: 1fr; }
+    }
+    .preview-frame {
+      background: #1c1611;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: width 0.2s ease, height 0.2s ease;
+    }
+    .preview-frame.ratio-9-16 {
+      aspect-ratio: 9 / 16;
+      height: 410px;
+      width: auto;
+      max-width: 100%;
+    }
+    .preview-frame.ratio-16-9 {
+      aspect-ratio: 16 / 9;
+      width: 390px;
+      height: auto;
+      max-width: 100%;
+    }
+    .preview-frame.ratio-3-4 {
+      aspect-ratio: 3 / 4;
+      height: 360px;
+      width: auto;
+      max-width: 100%;
+    }
+    .preview-frame.ratio-4-3 {
+      aspect-ratio: 4 / 3;
+      width: 360px;
+      height: auto;
+      max-width: 100%;
+    }
+    .preview-frame video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .preview-placeholder {
+      color: #d8ccb8;
+      font-size: 13px;
+      text-align: center;
+      padding: 20px;
+    }
+    .status-card {
+      background: #faf6eb;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 13px;
+    }
+    .status-logs {
+      margin-top: 8px;
+      max-height: 130px;
+      overflow-y: auto;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    /* 右侧分镜故事板卡片流：禁止 flex 子项收缩裁切文字框 */
+    .shots-stream {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: calc(100vh - 200px);
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .shot-item {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      flex-shrink: 0;
+      overflow: visible;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+    }
+    .shot-item.locked {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .shot-item.dragging { opacity: 0.45; }
+    .shot-item.drag-over { border-top: 3px solid var(--accent); }
+    .shot-summary {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .shot-summary:hover { background: #fcf8ef; }
+    .drag-handle {
+      color: var(--muted);
+      font-weight: bold;
+      cursor: grab;
+      padding: 4px 2px;
+    }
+    .shot-thumb {
+      width: 42px;
+      height: 58px;
+      flex-shrink: 0;
+      border-radius: 6px;
+      background: #efe8d8;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .shot-thumb img, .shot-thumb video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .shot-meta { flex: 1; min-width: 0; }
+    .shot-meta-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .shot-lyric-line {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .shot-drawer {
+      display: none;
+      padding: 10px 12px 12px;
+      border-top: 1px dashed var(--border);
+      background: #fffdf9;
+    }
+    .shot-item.expanded .shot-drawer { display: block; }
+    .drawer-top {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      margin-bottom: 8px;
+    }
+    .drawer-preview {
+      width: 74px;
+      height: 112px;
+      flex-shrink: 0;
+      background: #efe8d8;
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .drawer-preview img, .drawer-preview video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .drawer-fields {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .time-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .time-row input { width: 68px; padding: 4px 6px; font-size: 12px; }
+    .orch-readonly {
+      font-size: 12px;
+      color: var(--muted);
+      background: #faf5ea;
+      border-radius: 6px;
+      padding: 4px 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .add-shot-panel {
+      display: none;
+      background: #faf6eb;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+    }
+    .add-shot-panel.open { display: block; }
+    /* 弹窗样式 */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(33, 24, 16, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 18px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      width: min(1060px, 100%);
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+    }
+    .timeline-track {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 12px 6px;
+      background: #f8f2e4;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin: 10px 0 16px;
+    }
+    .tl-node {
+      min-width: 148px;
+      padding: 10px;
+      border-radius: 9px;
+      border: 2px solid var(--border);
+      background: #fff;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .tl-node.selected { border-color: var(--accent); background: #fff8ee; }
+    .tl-node.overridden { box-shadow: inset 0 3px 0 var(--accent); }
+    .tl-tag {
+      display: inline-block;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #f3ece0;
+      margin: 2px 2px 0 0;
+    }
+    .orch-panels {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+    }
+    .char-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 780px) { .char-grid { grid-template-columns: 1fr; } }
+    .char-card {
+      display: flex;
+      gap: 10px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .char-card img {
+      width: 56px;
+      height: 56px;
+      border-radius: 8px;
+      object-fit: cover;
+      background: #efe8d8;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand-row">
+      <span class="brand-title">翻唱视频工作台</span>
+      <span class="status-pill" id="workflowStatus">空白工作台 · 阶段 1/4：待输入素材与构思</span>
+    </div>
+    <div class="top-tools">
+      <label class="switch-label" title="打开或关闭默认《我记得》+猪猪侠样例数据">
+        <input type="checkbox" id="demoModeToggle" onchange="toggleDemoMode(this.checked)" />
+        <span>填充默认样例</span>
+      </label>
+      <button type="button" onclick="openCharacterModal()">角色设计</button>
+      <span id="avatarSelectorWrap">
+        <select id="avatarSelect" title="选择已设计虚拟人物" onchange="onAvatarChange(this.value)"></select>
+      </span>
+      <label class="switch-label">
+        <input type="checkbox" id="virtualModuleToggle" checked onchange="toggleVirtualModule(this.checked)" />
+        <span>启用虚拟人物模块</span>
+      </label>
+      <button type="button" id="topOrchBtn" onclick="openOrchestrationModal()">全片分镜编排</button>
+      <button type="button" class="danger" onclick="cancelTask()">取消任务</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 左侧主区：严格三大板块，受单向四阶段门禁引导 -->
+    <div class="left-main">
+      <!-- 板块 1：故事 / 氛围与素材输入 -->
+      <section class="panel" id="sectionGlobals">
+        <div class="panel-head">
+          <h3>一、故事 / 氛围与素材输入</h3>
+          <span class="step-chip" id="chipStage1">步骤 1：待保存</span>
+        </div>
+
+        <label class="field-label" for="workTitle">作品 / 歌曲名称</label>
+        <input type="text" id="workTitle" style="width:100%" placeholder="输入本次创作的作品标题，如：我记得" />
+
+        <div class="input-grid-2" style="margin-top:8px">
+          <div class="upload-box">
+            <label class="field-label" style="margin-top:0">演唱视频 / 音频素材输入</label>
+            <div class="actions" style="margin-top:6px">
+              <input type="file" id="mediaFile" accept="video/*,audio/*" style="max-width:205px;font-size:12px" />
+              <button type="button" onclick="uploadMediaFile()">上传素材</button>
+            </div>
+            <div id="mediaStatus" style="margin-top:6px;font-size:12px;color:var(--muted)">未上传音视频素材</div>
+          </div>
+
+          <div class="upload-box">
+            <label class="field-label" style="margin-top:0">歌词文本 / 时间轴导入（支持 LRC / SRT / TXT）</label>
+            <div class="actions" style="margin-top:6px">
+              <input type="file" id="lyricsFile" accept=".txt,.lrc,.srt,.vtt" style="max-width:205px;font-size:12px" />
+              <button type="button" onclick="uploadLyricsFile()">导入歌词</button>
+            </div>
+            <div id="lyricsStatus" style="margin-top:6px;font-size:12px;color:var(--muted)">暂未解析歌词时间轴</div>
+          </div>
+        </div>
+
+        <label class="field-label" for="lyricsRawText">歌词正文 / 时间轴内容（可直接粘贴，保存时自动对齐分镜）</label>
+        <textarea class="wx-plain" id="lyricsRawText" rows="3"
+                  placeholder="可直接粘贴歌词每行一句，或粘贴 [00:05.00] 开头的时间轴歌词..."></textarea>
+
+        <label class="field-label" for="storyConcept">全片故事 / 氛围构思（可描述故事情节或演唱会舞美氛围，支持提示词扩写）</label>
+        <div class="textarea-wrap">
+          <textarea class="wx-input" id="storyConcept" rows="3"
+                    placeholder="输入简短故事想法或舞台氛围构思，如：暖金色落日下的治愈回忆，或星海流动的抒情舞台灯光..."></textarea>
+          <button type="button" class="expand-btn" id="expandStoryBtn" onclick="expandPrompt('story')">提示词扩写</button>
+        </div>
+
+        <label class="field-label" for="charCardZh">全局固定角色外观卡（中文描述）</label>
+        <div class="textarea-wrap">
+          <textarea class="wx-input" id="charCardZh" rows="3"
+                    placeholder="输入需要跨镜保持一致的人物外观细节（可选），如：穿米色针织衫的小女孩与温柔年轻母亲..."></textarea>
+          <button type="button" class="expand-btn" id="expandCharBtn" onclick="expandPrompt('char')">提示词扩写</button>
+        </div>
+
+        <div class="actions">
+          <button type="button" class="primary" onclick="saveStage1()">保存构思与素材</button>
+          <button type="button" onclick="clearStage1()">清空内容</button>
+        </div>
+      </section>
+
+      <!-- 板块 2：虚拟歌手表现调节 & 转场设置（虚拟开关关闭隐藏，步骤1未保存锁住） -->
+      <section class="panel" id="sectionVirtualSinger">
+        <div class="gate-banner">前置门禁锁定：请先在「一、故事 / 氛围与素材输入」填写并点击「保存构思与素材」。</div>
+        <div class="panel-head">
+          <h3>二、虚拟歌手表现调节 &amp; 转场设置</h3>
+          <span class="step-chip" id="chipStage2">步骤 2：待保存</span>
+        </div>
+
+        <div class="slider-grid">
+          <div>
+            <label class="field-label">口型开合幅度：<span id="lipAmpVal">1.0</span>x</label>
+            <input type="range" id="lipAmp" min="0.3" max="2.0" step="0.05" value="1.0"
+                   oninput="document.getElementById('lipAmpVal').textContent=this.value" />
+          </div>
+          <div>
+            <label class="field-label">头动与帽饰摆动幅度：<span id="headAmpVal">1.0</span>x</label>
+            <input type="range" id="headAmp" min="0.0" max="2.0" step="0.05" value="1.0"
+                   oninput="document.getElementById('headAmpVal').textContent=this.value" />
+          </div>
+          <div>
+            <label class="field-label" for="stageTrans">开场无框特写入相框转场方式</label>
+            <select id="stageTrans" style="width:100%">
+              <option value="continuous_zoom_slide">连续缩放位移入框（推荐）</option>
+              <option value="crossfade">柔和交叉淡入淡出</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" class="primary" id="btnSaveStage2" onclick="saveStage2()">保存滑块与转场设置</button>
+          <button type="button" id="btnClearStage2" onclick="clearStage2()">清空</button>
+        </div>
+      </section>
+
+      <!-- 板块 3：成片实机试看（支持 9:16 / 16:9 / 3:4 / 4:3 四比例自适应 + 双按钮与导出门禁） -->
+      <section class="panel" id="sectionPreview">
+        <div class="gate-banner">前置门禁锁定：请先在右侧分镜卡片流审阅并点击「确认分镜进入合成」。</div>
+        <div class="panel-head">
+          <h3>三、成片实机试看</h3>
+          <div class="actions" style="margin:0">
+            <label for="aspectRatioSelect" style="font-size:12px;color:var(--muted)">画幅比例：</label>
+            <select id="aspectRatioSelect" onchange="changeAspectRatio(this.value)">
+              <option value="9:16">9:16 竖屏</option>
+              <option value="16:9">16:9 横屏</option>
+              <option value="3:4">3:4 竖屏</option>
+              <option value="4:3">4:3 横屏</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="preview-layout">
+          <div class="preview-frame ratio-9-16" id="previewFrame">
+            <video id="previewVideo" controls style="display:none"></video>
+            <div class="preview-placeholder" id="previewEmpty">尚未生成成片预览<br/>保存前置步骤后点击「一键合成预览」</div>
+          </div>
+
+          <div>
+            <div class="status-card">
+              <div><strong>合成与任务状态：</strong><span id="taskBar">就绪</span></div>
+              <div style="margin-top:4px;font-size:12px;color:var(--muted)" id="exportGateHint">
+                导出门禁：需先完成「一键合成预览」生成成片与短片后才允许导出剪辑草稿
+              </div>
+              <div class="status-logs" id="taskLogs">等待操作...</div>
+            </div>
+
+            <div class="actions">
+              <button type="button" class="primary" id="btnRenderPreview" onclick="triggerAction('/api/actions/render')">一键合成预览</button>
+              <button type="button" id="btnExportDraft" onclick="triggerAction('/api/actions/export-jianying')">导出剪辑草稿</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 右侧侧边栏：可增删改、拖拽排序与无遮挡展开编辑的分镜卡片流 -->
+    <aside class="right-sidebar panel" id="sectionStoryboard" style="padding:14px">
+      <div class="gate-banner">前置门禁锁定：请先完成前面步骤的保存，以生成并开放分镜编辑。</div>
+      <div class="panel-head" style="margin-bottom:2px">
+        <h3>分镜故事板 (<span id="shotCount">0</span>)</h3>
+        <div class="actions" style="margin:0;gap:6px">
+          <button type="button" id="btnAddShotToggle" style="padding:4px 9px;font-size:12px" onclick="toggleAddShotPanel()">+ 新增分镜</button>
+          <button type="button" id="btnSideOrch" style="padding:4px 9px;font-size:12px" onclick="openOrchestrationModal()">全片编排</button>
+        </div>
+      </div>
+
+      <div class="add-shot-panel" id="addShotPanel">
+        <div style="font-size:12px;font-weight:600;margin-bottom:6px">新增分镜卡片</div>
+        <input type="text" id="newShotLyric" style="width:100%;margin-bottom:6px" placeholder="对应歌词（可留空表示间奏/独白）" />
+        <textarea class="wx-plain" id="newShotZh" rows="2" placeholder="输入中文画面描述"></textarea>
+        <div class="actions" style="margin-top:8px">
+          <label style="font-size:12px">时长(秒)</label>
+          <input type="number" id="newShotDur" value="4.0" min="0.5" max="30" step="0.5" style="width:74px" />
+          <button type="button" class="primary" style="padding:4px 10px;font-size:12px" onclick="createNewShot()">确认添加</button>
+          <button type="button" style="padding:4px 10px;font-size:12px" onclick="toggleAddShotPanel(false)">取消</button>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <span style="font-size:12px;color:var(--muted)">拖拽排序 · 点击展开增删改</span>
+        <button type="button" class="primary" id="btnSaveStage3" style="padding:5px 10px;font-size:12px" onclick="saveStage3()">确认分镜进入合成</button>
+      </div>
+
+      <div class="shots-stream" id="shotsStream"></div>
+    </aside>
+  </main>
+
+  <!-- 内建角色设计 CRUD 管理弹窗 -->
+  <div class="modal-backdrop" id="characterDesignerModal">
+    <div class="modal-box">
+      <div class="panel-head">
+        <h3>角色设计管理中心</h3>
+        <button type="button" onclick="closeCharacterModal()">关闭</button>
+      </div>
+      <div class="char-grid">
+        <div>
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px">已有角色列表</div>
+          <div id="charListContainer"></div>
+        </div>
+        <div class="status-card">
+          <div style="font-size:14px;font-weight:600;margin-bottom:8px" id="charFormTitle">新建自定义角色</div>
+          <input type="hidden" id="editingCharId" value="" />
+          <label class="field-label">角色名称</label>
+          <input type="text" id="charNameInput" style="width:100%" placeholder="如：水彩小红帽少女" />
+          <label class="field-label">外貌与服饰中文描述</label>
+          <textarea class="wx-plain" id="charDescInput" rows="3" placeholder="如：浅棕色短发，红色连帽斗篷与米色连衣裙..."></textarea>
+          <label class="field-label">角色定稿图（可选，不传则自动生成干净占位头像）</label>
+          <input type="file" id="charImageInput" accept=".png,.jpg,.jpeg,.webp" style="width:100%;font-size:12px" />
+          <div class="actions">
+            <button type="button" class="primary" onclick="submitCharacterForm()">保存角色</button>
+            <button type="button" onclick="resetCharacterForm()">重置为新建</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全片分镜编排时间线视图弹窗 -->
+  <div class="modal-backdrop" id="orchestrationModal">
+    <div class="modal-box">
+      <div class="panel-head">
+        <h3>全片分镜编排时间线视图</h3>
+        <div class="actions" style="margin:0">
+          <span class="status-pill" id="orchStrategyBadge">AI 自动编排</span>
+          <button type="button" onclick="resetOrchestrationAuto()">重置为 AI 自动</button>
+          <button type="button" class="primary" onclick="saveOrchestrationModal()">保存全片编排</button>
+          <button type="button" onclick="closeOrchestrationModal()">关闭</button>
+        </div>
+      </div>
+
+      <div style="font-size:12px;color:var(--muted)">
+        点击时间轴上的分镜节点可覆写「相框槽位 / 运镜 / 转场」；日常仅调整想微调的镜次，未覆写镜次保持 AI 自动决策。
+      </div>
+
+      <div class="timeline-track" id="orchTimeline"></div>
+
+      <div class="orch-panels">
+        <div class="status-card" id="orchSinglePanel">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <strong id="orchSelectedTitle">选中分镜编排</strong>
+            <button type="button" style="padding:3px 9px;font-size:12px" onclick="copyPreviousShotOrch()">复制上一镜参数</button>
+          </div>
+          <label class="field-label">相框槽位</label>
+          <select id="orchSlot" style="width:100%">
+            <option value="stage_center">无框沉浸大特写 (stage_center)</option>
+            <option value="bottom_left">左下黄金区 (bottom_left)</option>
+            <option value="bottom_right">右下安全区 (bottom_right)</option>
+            <option value="bottom_center">下方居中位 (bottom_center)</option>
+            <option value="center_focus">副歌居中放大 (center_focus)</option>
+            <option value="hidden">纯故事空镜隐藏 (hidden)</option>
+          </select>
+          <label class="field-label">运镜方式</label>
+          <select id="orchMotion" style="width:100%">
+            <option value="zoom_in">缓慢推进 (zoom_in)</option>
+            <option value="zoom_out">缓慢拉远 (zoom_out)</option>
+            <option value="pan_left">轻柔左移 (pan_left)</option>
+            <option value="pan_right">轻柔右移 (pan_right)</option>
+            <option value="pan_up">缓缓上摇 (pan_up)</option>
+            <option value="static">静止凝视 (static)</option>
+          </select>
+          <label class="field-label">衔接转场方式</label>
+          <select id="orchTrans" style="width:100%">
+            <option value="auto">跟随 AI/全局默认 (auto)</option>
+            <option value="continuous_zoom_slide">连续缩放位移入框 (continuous_zoom_slide)</option>
+            <option value="crossfade">柔和交叉溶解 (crossfade)</option>
+            <option value="cut">干脆硬切 (cut)</option>
+          </select>
+          <div class="actions">
+            <button class="primary" type="button" onclick="applySelectedNodeOrch()">应用到本镜</button>
+            <button type="button" onclick="clearSelectedNodeOrch()">取消本镜覆写</button>
+          </div>
+        </div>
+
+        <div class="status-card">
+          <strong>段落级批量应用</strong>
+          <label class="field-label">段落名称</label>
+          <input type="text" id="secName" value="副歌段" style="width:100%" />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div>
+              <label class="field-label">起始分镜</label>
+              <select id="secStart" style="width:100%"></select>
+            </div>
+            <div>
+              <label class="field-label">结束分镜</label>
+              <select id="secEnd" style="width:100%"></select>
+            </div>
+          </div>
+          <label class="field-label">段落统一相框槽位 / 运镜 / 转场</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
+            <select id="secSlot">
+              <option value="center_focus">center_focus</option>
+              <option value="bottom_left">bottom_left</option>
+              <option value="bottom_right">bottom_right</option>
+              <option value="bottom_center">bottom_center</option>
+              <option value="stage_center">stage_center</option>
+              <option value="hidden">hidden</option>
+            </select>
+            <select id="secMotion">
+              <option value="zoom_in">zoom_in</option>
+              <option value="zoom_out">zoom_out</option>
+              <option value="pan_left">pan_left</option>
+              <option value="pan_right">pan_right</option>
+              <option value="pan_up">pan_up</option>
+              <option value="static">static</option>
+            </select>
+            <select id="secTrans">
+              <option value="auto">auto</option>
+              <option value="crossfade">crossfade</option>
+              <option value="continuous_zoom_slide">continuous_zoom_slide</option>
+              <option value="cut">cut</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button type="button" onclick="applySectionBatch()">批量应用到该段落</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentData = null;
+    let expandedShotIds = new Set();
+    let dragSrcShotId = null;
+    let orchState = null;
+    let selectedOrchShotId = null;
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function autoGrowTextarea(el) {
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = Math.min(Math.max(el.scrollHeight, 76), 220) + 'px';
+    }
+
+    document.addEventListener('input', (e) => {
+      if (e.target && e.target.tagName === 'TEXTAREA') {
+        autoGrowTextarea(e.target);
+      }
+    });
+
+    function setSectionControlsDisabled(sectionEl, disabled) {
+      sectionEl.classList.toggle('section-locked', disabled);
+      sectionEl.querySelectorAll('input, select, textarea, button').forEach((el) => {
+        el.disabled = disabled;
+      });
+    }
+
+    function applyPreviewAspectClass(ratio) {
+      const pf = document.getElementById('previewFrame');
+      pf.classList.remove('ratio-9-16', 'ratio-16-9', 'ratio-3-4', 'ratio-4-3');
+      const map = {
+        '9:16': 'ratio-9-16',
+        '16:9': 'ratio-16-9',
+        '3:4': 'ratio-3-4',
+        '4:3': 'ratio-4-3',
+      };
+      pf.classList.add(map[ratio] || 'ratio-9-16');
+    }
+
+    async function loadProject() {
+      const res = await fetch('/api/project');
+      currentData = await res.json();
+      const p = currentData.project;
+      const gates = currentData.pipeline_gates || {};
+      const virtualOn = p.virtual_module_enabled !== false;
+
+      // 顶栏状态与开关
+      const statusEl = document.getElementById('workflowStatus');
+      statusEl.textContent = currentData.workflow_status_text || '空白工作台';
+      statusEl.classList.toggle('ready', Boolean(gates.stage4_export_unlocked));
+      document.getElementById('demoModeToggle').checked = Boolean(currentData.demo_mode);
+      document.getElementById('virtualModuleToggle').checked = virtualOn;
+      document.getElementById('topOrchBtn').disabled = !gates.stage3_unlocked;
+
+      // 角色下拉与显隐
+      const avatarWrap = document.getElementById('avatarSelectorWrap');
+      avatarWrap.style.display = virtualOn ? 'inline-block' : 'none';
+      const avSel = document.getElementById('avatarSelect');
+      avSel.innerHTML = '';
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = '未选择角色（可选）';
+      avSel.appendChild(emptyOpt);
+      for (const av of (currentData.avatars || [])) {
+        const opt = document.createElement('option');
+        opt.value = av.path;
+        opt.textContent = av.name;
+        avSel.appendChild(opt);
+      }
+      avSel.value = p.selected_avatar_path || '';
+
+      // 板块一填充
+      document.getElementById('chipStage1').textContent = gates.stage1_saved ? '步骤 1：已保存' : '步骤 1：待保存';
+      document.getElementById('chipStage1').classList.toggle('done', Boolean(gates.stage1_saved));
+      document.getElementById('workTitle').value = p.title || '';
+      document.getElementById('lyricsRawText').value = p.lyrics_raw_text || '';
+      const scEl = document.getElementById('storyConcept');
+      const ccEl = document.getElementById('charCardZh');
+      scEl.value = p.story_concept || '';
+      ccEl.value = p.character_card_zh || '';
+      autoGrowTextarea(document.getElementById('lyricsRawText'));
+      autoGrowTextarea(scEl);
+      autoGrowTextarea(ccEl);
+
+      const hasMedia = Boolean(p.audio_path || p.singer?.source_video);
+      document.getElementById('mediaStatus').textContent = hasMedia
+        ? `已就绪（总时长 ${Number(p.duration || 0).toFixed(1)}s${p.singer?.source_video ? ' · 含 1:1 视频' : ' · 纯音频'}）`
+        : '未上传音视频素材';
+      document.getElementById('lyricsStatus').textContent = (p.lyrics && p.lyrics.length)
+        ? `已解析 ${p.lyrics.length} 句歌词时间轴`
+        : '暂未解析歌词时间轴';
+
+      // 板块二填充与门禁
+      const virtualPanel = document.getElementById('sectionVirtualSinger');
+      virtualPanel.style.display = virtualOn ? 'block' : 'none';
+      document.getElementById('chipStage2').textContent = gates.stage2_saved ? '步骤 2：已保存' : '步骤 2：待保存';
+      document.getElementById('chipStage2').classList.toggle('done', Boolean(gates.stage2_saved));
+      document.getElementById('lipAmp').value = p.singer?.lip_amplitude ?? 1.0;
+      document.getElementById('lipAmpVal').textContent = p.singer?.lip_amplitude ?? 1.0;
+      document.getElementById('headAmp').value = p.singer?.head_motion_amplitude ?? 1.0;
+      document.getElementById('headAmpVal').textContent = p.singer?.head_motion_amplitude ?? 1.0;
+      document.getElementById('stageTrans').value = p.style?.stage_to_frame_transition || 'continuous_zoom_slide';
+      setSectionControlsDisabled(virtualPanel, !gates.stage2_unlocked);
+
+      // 板块三填充、四画幅自适应与导出门禁
+      const previewPanel = document.getElementById('sectionPreview');
+      document.getElementById('aspectRatioSelect').value = p.aspect_ratio || '9:16';
+      applyPreviewAspectClass(p.aspect_ratio || '9:16');
+      const pv = document.getElementById('previewVideo');
+      const pe = document.getElementById('previewEmpty');
+      if (currentData.latest_video_url && gates.stage4_rendered) {
+        pv.style.display = 'block';
+        pe.style.display = 'none';
+        if (pv.getAttribute('data-src') !== currentData.latest_video_url) {
+          pv.src = currentData.latest_video_url;
+          pv.setAttribute('data-src', currentData.latest_video_url);
+        }
+      } else {
+        pv.style.display = 'none';
+        pv.removeAttribute('src');
+        pv.removeAttribute('data-src');
+        pe.style.display = 'block';
+      }
+      previewPanel.classList.toggle('section-locked', !gates.stage3_saved);
+      document.getElementById('aspectRatioSelect').disabled = !gates.stage3_saved;
+      document.getElementById('btnRenderPreview').disabled = !gates.stage4_render_unlocked;
+      document.getElementById('btnExportDraft').disabled = !gates.stage4_export_unlocked;
+      document.getElementById('exportGateHint').textContent = gates.stage4_export_unlocked
+        ? '已合成成片与动态短片，可安全导出剪辑草稿'
+        : '导出门禁：需先完成「一键合成预览」生成成片与短片后才允许导出剪辑草稿';
+
+      // 右侧分镜故事板门禁与渲染
+      const sbPanel = document.getElementById('sectionStoryboard');
+      setSectionControlsDisabled(sbPanel, !gates.stage3_unlocked);
+      renderShotsStream(p, gates);
+    }
+
+    function renderShotsStream(p, gates) {
+      const stream = document.getElementById('shotsStream');
+      document.getElementById('shotCount').textContent = p.shots.length;
+      stream.innerHTML = '';
+
+      if (!gates.stage3_unlocked) {
+        stream.innerHTML = '<div style="padding:18px;text-align:center;font-size:12px;color:var(--muted)">保存前置步骤后，将自动生成并开放分镜增删改与编排</div>';
+        return;
+      }
+
+      if (!p.shots.length) {
+        stream.innerHTML = '<div style="padding:18px;text-align:center;font-size:12px;color:var(--muted)">暂无分镜，请点击上方「+ 新增分镜」创建</div>';
+        return;
+      }
+
+      for (const s of p.shots) {
+        const isExpanded = expandedShotIds.has(s.id);
+        const item = document.createElement('div');
+        item.className = 'shot-item' + (s.locked ? ' locked' : '') + (isExpanded ? ' expanded' : '');
+        item.setAttribute('draggable', 'true');
+        item.dataset.shotId = s.id;
+
+        const thumbHtml = (s.video_url && s.visual_mode === 'i2v_clip')
+          ? `<video src="${s.video_url}" muted></video>`
+          : (s.image_url ? `<img src="${s.image_url}" alt="${escapeHtml(s.id)}" />` : `<span>图</span>`);
+
+        const drawerMediaHtml = (s.video_url && s.visual_mode === 'i2v_clip')
+          ? `<video src="${s.video_url}" controls muted loop></video>`
+          : (s.image_url ? `<img src="${s.image_url}" alt="${escapeHtml(s.id)}" />` : `<span>待生成</span>`);
+
+        const lyricSafe = escapeHtml(s.lyric_text || '');
+        const zhSafe = escapeHtml(s.scene_description_zh || '');
+
+        item.innerHTML = `
+          <div class="shot-summary" onclick="toggleShotExpand('${s.id}')">
+            <span class="drag-handle" title="拖拽调整分镜顺序" onclick="event.stopPropagation()">⋮⋮</span>
+            <div class="shot-thumb">${thumbHtml}</div>
+            <div class="shot-meta">
+              <div class="shot-meta-top">
+                <span>${escapeHtml(s.id)} · ${s.start.toFixed(1)}s-${s.end.toFixed(1)}s</span>
+                <span>${s.locked ? '🔒' : ''} ${s.visual_mode === 'i2v_clip' ? '🎬' : ''}</span>
+              </div>
+              <div class="shot-lyric-line">${escapeHtml(s.lyric_text || '（纯伴奏 / 独白留白）')}</div>
+            </div>
+          </div>
+          <div class="shot-drawer">
+            <div class="drawer-top">
+              <div class="drawer-preview">${drawerMediaHtml}</div>
+              <div class="drawer-fields">
+                <div class="time-row">
+                  <span>起</span><input type="number" step="0.1" id="st_${s.id}" value="${s.start}" />
+                  <span>止</span><input type="number" step="0.1" id="ed_${s.id}" value="${s.end}" />
+                </div>
+                <input type="text" id="ly_${s.id}" value="${lyricSafe}" placeholder="本镜歌词（可留空）" style="width:100%;font-size:12px;padding:5px 8px" />
+                <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px">
+                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+                    <input type="checkbox" ${s.locked ? 'checked' : ''} onchange="patchShot('${s.id}', {locked: this.checked})" /> 锁定
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+                    <input type="checkbox" id="i2v_${s.id}" ${s.visual_mode==='i2v_clip'?'checked':''}
+                           onchange="patchShot('${s.id}', {visual_mode: this.checked ? 'i2v_clip' : 'ken_burns'})" /> 动态短片
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="orch-readonly">
+              <span>编排：${escapeHtml(s.frame_position)} · ${escapeHtml(s.camera_motion)}</span>
+              <a href="javascript:void(0)" onclick="openOrchestrationModal('${s.id}')" style="color:var(--accent)">去编排</a>
+            </div>
+            <label class="field-label" style="margin-top:6px">中文画面描述</label>
+            <textarea class="wx-plain" id="zh_${s.id}" rows="3">${zhSafe}</textarea>
+            <div class="actions" style="margin-top:8px">
+              <button type="button" onclick="saveShotEdits('${s.id}')">保存改动</button>
+              <button type="button" class="primary" ${s.locked ? 'disabled' : ''} onclick="rerollShot('${s.id}')">重抽</button>
+              <button type="button" class="danger" ${s.locked ? 'disabled' : ''} onclick="deleteShot('${s.id}')">删除</button>
+            </div>
+          </div>
+        `;
+
+        bindCardDrag(item);
+        stream.appendChild(item);
+        if (isExpanded) {
+          autoGrowTextarea(item.querySelector(`#zh_${s.id}`));
+        }
+      }
+    }
+
+    function bindCardDrag(item) {
+      item.addEventListener('dragstart', (e) => {
+        dragSrcShotId = item.dataset.shotId;
+        item.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', dragSrcShotId);
+      });
+      item.addEventListener('dragend', () => {
+        item.classList.remove('dragging');
+        document.querySelectorAll('.shot-item.drag-over').forEach(el => el.classList.remove('drag-over'));
+      });
+      item.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (item.dataset.shotId !== dragSrcShotId) item.classList.add('drag-over');
+      });
+      item.addEventListener('dragleave', () => item.classList.remove('drag-over'));
+      item.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        item.classList.remove('drag-over');
+        const targetId = item.dataset.shotId;
+        if (!dragSrcShotId || dragSrcShotId === targetId || !currentData) return;
+        const ids = currentData.project.shots.map(s => s.id);
+        const fromIdx = ids.indexOf(dragSrcShotId);
+        const toIdx = ids.indexOf(targetId);
+        if (fromIdx < 0 || toIdx < 0) return;
+        ids.splice(fromIdx, 1);
+        ids.splice(toIdx, 0, dragSrcShotId);
+        await reorderShots(ids);
+      });
+    }
+
+    async function toggleDemoMode(enabled) {
+      expandedShotIds.clear();
+      const res = await fetch('/api/workspace/demo-mode', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ enabled })
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.detail?.detail || d.detail || '切换样例失败');
+      }
+      await loadProject();
+    }
+
+    async function uploadMediaFile() {
+      const inp = document.getElementById('mediaFile');
+      if (!inp.files.length) return alert('请先选择视频或音频文件');
+      const fd = new FormData();
+      fd.append('file', inp.files[0]);
+      document.getElementById('mediaStatus').textContent = '正在上传并预处理素材...';
+      const res = await fetch('/api/materials/media', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('mediaStatus').textContent = '素材解析失败';
+        return alert(data.detail?.detail || data.detail || '素材上传失败');
+      }
+      await loadProject();
+    }
+
+    async function uploadLyricsFile() {
+      const inp = document.getElementById('lyricsFile');
+      if (!inp.files.length) return alert('请先选择歌词文件 (.txt/.lrc/.srt/.vtt)');
+      const fd = new FormData();
+      fd.append('file', inp.files[0]);
+      const res = await fetch('/api/materials/lyrics', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '歌词导入失败');
+      await loadProject();
+    }
+
+    async function saveStage1() {
+      const res = await fetch('/api/pipeline/stage1/save', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          title: document.getElementById('workTitle').value,
+          story_concept: document.getElementById('storyConcept').value,
+          character_card_zh: document.getElementById('charCardZh').value,
+          lyrics_text: document.getElementById('lyricsRawText').value,
+          offline: false
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '保存失败');
+      await loadProject();
+    }
+
+    async function clearStage1() {
+      expandedShotIds.clear();
+      await fetch('/api/pipeline/stage1/clear', { method: 'POST' });
+      document.getElementById('mediaFile').value = '';
+      document.getElementById('lyricsFile').value = '';
+      await loadProject();
+    }
+
+    async function saveStage2() {
+      const res = await fetch('/api/pipeline/stage2/save', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          lip_amplitude: parseFloat(document.getElementById('lipAmp').value),
+          head_motion_amplitude: parseFloat(document.getElementById('headAmp').value),
+          stage_to_frame_transition: document.getElementById('stageTrans').value,
+          selected_avatar_path: document.getElementById('avatarSelect').value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '保存步骤二失败');
+      await loadProject();
+    }
+
+    async function clearStage2() {
+      await fetch('/api/pipeline/stage2/clear', { method: 'POST' });
+      await loadProject();
+    }
+
+    async function saveStage3() {
+      const res = await fetch('/api/pipeline/stage3/save', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '确认分镜失败');
+      await loadProject();
+    }
+
+    async function changeAspectRatio(ratio) {
+      applyPreviewAspectClass(ratio);
+      await fetch('/api/project', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ aspect_ratio: ratio })
+      });
+      await loadProject();
+    }
+
+    async function toggleVirtualModule(enabled) {
+      await fetch('/api/project', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ virtual_module_enabled: enabled })
+      });
+      await loadProject();
+    }
+
+    async function onAvatarChange(path) {
+      await fetch('/api/project', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ selected_avatar_path: path })
+      });
+      await loadProject();
+    }
+
+    async function expandPrompt(field) {
+      const inp = document.getElementById(field === 'story' ? 'storyConcept' : 'charCardZh');
+      const btn = document.getElementById(field === 'story' ? 'expandStoryBtn' : 'expandCharBtn');
+      const text = inp.value.trim();
+      if (!text) return alert('请先输入一句简短想法再点击扩写');
+      btn.disabled = true;
+      btn.textContent = '扩写中...';
+      try {
+        const res = await fetch('/api/actions/expand-prompt', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ field, text })
+        });
+        const data = await res.json();
+        if (!res.ok) return alert(data.detail || JSON.stringify(data));
+        inp.value = data.expanded_text;
+        autoGrowTextarea(inp);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '提示词扩写';
+      }
+    }
+
+    function toggleAddShotPanel(force) {
+      const el = document.getElementById('addShotPanel');
+      if (force === false) el.classList.remove('open');
+      else el.classList.toggle('open');
+    }
+
+    async function createNewShot() {
+      const res = await fetch('/api/shots', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          lyric_text: document.getElementById('newShotLyric').value,
+          scene_description_zh: document.getElementById('newShotZh').value || '温暖水彩回忆新分镜',
+          duration: parseFloat(document.getElementById('newShotDur').value) || 4.0
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '新增分镜失败');
+      document.getElementById('newShotLyric').value = '';
+      document.getElementById('newShotZh').value = '';
+      toggleAddShotPanel(false);
+      await loadProject();
+    }
+
+    async function deleteShot(id) {
+      const res = await fetch(`/api/shots/${id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '删除失败');
+      expandedShotIds.delete(id);
+      await loadProject();
+    }
+
+    async function reorderShots(shotIds) {
+      const res = await fetch('/api/shots/reorder', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ shot_ids: shotIds })
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        return alert(d.detail?.detail || d.detail || '调整顺序失败');
+      }
+      await loadProject();
+    }
+
+    function toggleShotExpand(id) {
+      if (expandedShotIds.has(id)) expandedShotIds.delete(id);
+      else expandedShotIds.add(id);
+      if (currentData) renderShotsStream(currentData.project, currentData.pipeline_gates || {});
+    }
+
+    async function patchShot(id, body) {
+      const res = await fetch(`/api/shots/${id}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.detail?.detail || d.detail || JSON.stringify(d));
+      }
+      await loadProject();
+    }
+
+    async function saveShotEdits(id) {
+      await patchShot(id, {
+        start: parseFloat(document.getElementById(`st_${id}`).value),
+        end: parseFloat(document.getElementById(`ed_${id}`).value),
+        lyric_text: document.getElementById(`ly_${id}`).value,
+        scene_description_zh: document.getElementById(`zh_${id}`).value,
+        visual_mode: document.getElementById(`i2v_${id}`).checked ? 'i2v_clip' : 'ken_burns'
+      });
+    }
+
+    async function rerollShot(id) {
+      const res = await fetch(`/api/shots/${id}/reroll`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ backend: 'auto' })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || JSON.stringify(data));
+      pollTask();
+    }
+
+    async function triggerAction(url, body) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: body ? JSON.stringify(body) : '{}'
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || JSON.stringify(data));
+      pollTask();
+    }
+
+    async function cancelTask() {
+      await fetch('/api/actions/cancel', { method: 'POST' });
+      pollTask();
+    }
+
+    /* 内建角色设计 CRUD */
+    async function openCharacterModal() {
+      await renderCharacterList();
+      document.getElementById('characterDesignerModal').classList.add('open');
+    }
+
+    function closeCharacterModal() {
+      document.getElementById('characterDesignerModal').classList.remove('open');
+    }
+
+    async function renderCharacterList() {
+      const res = await fetch('/api/avatars');
+      const data = await res.json();
+      const box = document.getElementById('charListContainer');
+      box.innerHTML = '';
+      for (const av of (data.avatars || [])) {
+        const card = document.createElement('div');
+        card.className = 'char-card';
+        card.innerHTML = `
+          <img src="${av.url}" alt="${escapeHtml(av.name)}" />
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:13px">${escapeHtml(av.name)} ${av.builtin ? '<span class="step-chip">样例内置</span>' : ''}</div>
+            <div style="font-size:12px;color:var(--muted)">${escapeHtml(av.description_zh || '暂无描述')}</div>
+            <div class="actions" style="margin-top:6px;gap:6px">
+              <button type="button" style="padding:3px 8px;font-size:12px" onclick="selectAvatarAndClose('${escapeHtml(av.path)}')">选用</button>
+              ${av.builtin ? '' : `<button type="button" style="padding:3px 8px;font-size:12px" onclick="editCharacter('${escapeHtml(av.id)}','${escapeHtml(av.name)}','${escapeHtml(av.description_zh || '')}')">编辑</button>`}
+              ${av.builtin ? '' : `<button type="button" class="danger" style="padding:3px 8px;font-size:12px" onclick="deleteCharacter('${escapeHtml(av.id)}')">删除</button>`}
+            </div>
+          </div>
+        `;
+        box.appendChild(card);
+      }
+    }
+
+    function resetCharacterForm() {
+      document.getElementById('editingCharId').value = '';
+      document.getElementById('charFormTitle').textContent = '新建自定义角色';
+      document.getElementById('charNameInput').value = '';
+      document.getElementById('charDescInput').value = '';
+      document.getElementById('charImageInput').value = '';
+    }
+
+    function editCharacter(id, name, desc) {
+      document.getElementById('editingCharId').value = id;
+      document.getElementById('charFormTitle').textContent = `编辑角色：${name}`;
+      document.getElementById('charNameInput').value = name;
+      document.getElementById('charDescInput').value = desc;
+      document.getElementById('charImageInput').value = '';
+    }
+
+    async function submitCharacterForm() {
+      const editId = document.getElementById('editingCharId').value.trim();
+      const name = document.getElementById('charNameInput').value.trim();
+      const desc = document.getElementById('charDescInput').value.trim();
+      const fileInp = document.getElementById('charImageInput');
+      if (!name) return alert('请输入角色名称');
+
+      const fd = new FormData();
+      fd.append('name', name);
+      fd.append('description_zh', desc);
+      if (fileInp.files.length) fd.append('file', fileInp.files[0]);
+
+      const url = editId ? `/api/avatars/${encodeURIComponent(editId)}` : '/api/avatars';
+      const method = editId ? 'PATCH' : 'POST';
+      const res = await fetch(url, { method, body: fd });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '保存角色失败');
+      resetCharacterForm();
+      await renderCharacterList();
+      await loadProject();
+    }
+
+    async function deleteCharacter(id) {
+      const res = await fetch(`/api/avatars/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '删除失败');
+      await renderCharacterList();
+      await loadProject();
+    }
+
+    async function selectAvatarAndClose(path) {
+      await onAvatarChange(path);
+      closeCharacterModal();
+    }
+
+    /* 全片分镜编排时间线视图 */
+    async function openOrchestrationModal(focusShotId) {
+      const res = await fetch('/api/orchestration');
+      orchState = await res.json();
+      if (focusShotId) selectedOrchShotId = focusShotId;
+      else if (!selectedOrchShotId && orchState.shots.length) selectedOrchShotId = orchState.shots[0].id;
+      renderOrchestrationView();
+      document.getElementById('orchestrationModal').classList.add('open');
+    }
+
+    function closeOrchestrationModal() {
+      document.getElementById('orchestrationModal').classList.remove('open');
+    }
+
+    function renderOrchestrationView() {
+      if (!orchState) return;
+      document.getElementById('orchStrategyBadge').textContent =
+        orchState.strategy === 'manual_override' ? '已含手动覆写' : 'AI 自动编排';
+      const tl = document.getElementById('orchTimeline');
+      const secStart = document.getElementById('secStart');
+      const secEnd = document.getElementById('secEnd');
+      tl.innerHTML = '';
+      secStart.innerHTML = '';
+      secEnd.innerHTML = '';
+
+      for (const s of orchState.shots) {
+        const ov = orchState.shot_overrides[s.id];
+        const slot = ov?.frame_position || s.frame_position;
+        const motion = ov?.camera_motion || s.camera_motion;
+        const trans = ov?.transition || s.transition;
+        const node = document.createElement('div');
+        node.className = 'tl-node' + (s.id === selectedOrchShotId ? ' selected' : '') + (ov ? ' overridden' : '');
+        node.onclick = () => { selectedOrchShotId = s.id; renderOrchestrationView(); };
+        node.innerHTML = `
+          <div style="font-size:12px;font-weight:700">${escapeHtml(s.id)} ${ov ? '★' : ''}</div>
+          <div style="font-size:11px;color:var(--muted)">${s.start.toFixed(1)}s - ${s.end.toFixed(1)}s</div>
+          <div style="font-size:11px;margin:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(s.lyric_text || '留白')}</div>
+          <div>
+            <span class="tl-tag">${escapeHtml(slot)}</span>
+            <span class="tl-tag">${escapeHtml(motion)}</span>
+            <span class="tl-tag">${escapeHtml(trans)}</span>
+          </div>
+        `;
+        tl.appendChild(node);
+        const o1 = document.createElement('option'); o1.value = s.id; o1.textContent = `${s.id} (${s.start.toFixed(1)}s)`; secStart.appendChild(o1);
+        const o2 = document.createElement('option'); o2.value = s.id; o2.textContent = `${s.id} (${s.end.toFixed(1)}s)`; secEnd.appendChild(o2);
+      }
+      if (orchState.shots.length) {
+        secStart.value = orchState.shots[0].id;
+        secEnd.value = orchState.shots[orchState.shots.length - 1].id;
+      }
+
+      const curShot = orchState.shots.find(s => s.id === selectedOrchShotId) || orchState.shots[0];
+      if (curShot) {
+        const curOv = orchState.shot_overrides[curShot.id];
+        document.getElementById('orchSelectedTitle').textContent = `选中：${curShot.id} (${curShot.start.toFixed(1)}s-${curShot.end.toFixed(1)}s)`;
+        document.getElementById('orchSlot').value = curOv?.frame_position || curShot.frame_position;
+        document.getElementById('orchMotion').value = curOv?.camera_motion || curShot.camera_motion;
+        document.getElementById('orchTrans').value = curOv?.transition || curShot.transition || 'auto';
+      }
+    }
+
+    function applySelectedNodeOrch() {
+      if (!orchState || !selectedOrchShotId) return;
+      orchState.shot_overrides[selectedOrchShotId] = {
+        shot_id: selectedOrchShotId,
+        frame_position: document.getElementById('orchSlot').value,
+        camera_motion: document.getElementById('orchMotion').value,
+        transition: document.getElementById('orchTrans').value
+      };
+      orchState.strategy = 'manual_override';
+      renderOrchestrationView();
+    }
+
+    function clearSelectedNodeOrch() {
+      if (!orchState || !selectedOrchShotId) return;
+      delete orchState.shot_overrides[selectedOrchShotId];
+      if (!Object.keys(orchState.shot_overrides).length && !orchState.section_rules.length) {
+        orchState.strategy = 'ai_auto';
+      }
+      renderOrchestrationView();
+    }
+
+    function copyPreviousShotOrch() {
+      if (!orchState || !selectedOrchShotId) return;
+      const idx = orchState.shots.findIndex(s => s.id === selectedOrchShotId);
+      if (idx <= 0) return alert('第一镜没有上一镜可复制');
+      const prev = orchState.shots[idx - 1];
+      const prevOv = orchState.shot_overrides[prev.id];
+      document.getElementById('orchSlot').value = prevOv?.frame_position || prev.frame_position;
+      document.getElementById('orchMotion').value = prevOv?.camera_motion || prev.camera_motion;
+      document.getElementById('orchTrans').value = prevOv?.transition || prev.transition || 'auto';
+      applySelectedNodeOrch();
+    }
+
+    function applySectionBatch() {
+      if (!orchState || !orchState.shots.length) return;
+      const sId = document.getElementById('secStart').value;
+      const eId = document.getElementById('secEnd').value;
+      const i0 = orchState.shots.findIndex(s => s.id === sId);
+      const i1 = orchState.shots.findIndex(s => s.id === eId);
+      const [lo, hi] = i0 <= i1 ? [i0, i1] : [i1, i0];
+      const targetIds = orchState.shots.slice(lo, hi + 1).map(s => s.id);
+      const slot = document.getElementById('secSlot').value;
+      const motion = document.getElementById('secMotion').value;
+      const trans = document.getElementById('secTrans').value;
+      orchState.section_rules.push({
+        name: document.getElementById('secName').value.trim() || '段落规则',
+        shot_ids: targetIds,
+        frame_position: slot,
+        camera_motion: motion,
+        transition: trans
+      });
+      for (const sid of targetIds) {
+        orchState.shot_overrides[sid] = { shot_id: sid, frame_position: slot, camera_motion: motion, transition: trans };
+      }
+      orchState.strategy = 'manual_override';
+      renderOrchestrationView();
+    }
+
+    function resetOrchestrationAuto() {
+      if (!orchState) return;
+      orchState.strategy = 'ai_auto';
+      orchState.shot_overrides = {};
+      orchState.section_rules = [];
+      renderOrchestrationView();
+    }
+
+    async function saveOrchestrationModal() {
+      if (!orchState) return;
+      const res = await fetch('/api/orchestration', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          strategy: orchState.strategy,
+          shot_overrides: orchState.shot_overrides,
+          section_rules: orchState.section_rules
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.detail?.detail || data.detail || '保存编排失败');
+      closeOrchestrationModal();
+      await loadProject();
+    }
+
+    async function pollTask() {
+      const res = await fetch('/api/tasks/current');
+      const st = await res.json();
+      document.getElementById('taskBar').textContent = st.message || st.status;
+      document.getElementById('taskLogs').textContent = (st.logs && st.logs.length) ? st.logs.join('\n') : '等待操作...';
+      if (st.status === 'running') {
+        setTimeout(pollTask, 1500);
+      } else if (st.status === 'succeeded') {
+        await loadProject();
+      }
+    }
+
+    loadProject();
+    pollTask();
+  </script>
+</body>
+</html>

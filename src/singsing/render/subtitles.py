@@ -35,9 +35,9 @@ def build_ass_subtitles(
     fade_ms = style.lyric_fade_ms
 
     # ASS 颜色为 &HAABBGGRR（注意 BGR 顺序）：
-    # PrimaryColour: 暖象牙白 #FFF6E8 -> &H00E8F6FF
-    # OutlineColour: 极轻半透明暖棕 #3A281E -> &H781E283A
-    # BackColour:    柔光暖阴影 #1F140E -> &H8C0E141F
+    # PrimaryColour: 暖象牙白 #FFF8EE -> &H00EEF8FF
+    # OutlineColour: 适度加强暖深棕描边 #1B120C -> &H3C0C121B，确保深色水面/夜景背景对比度 >= 4.5:1
+    # BackColour:    柔光暖深阴影 #120A06 -> &H58060A12
     header = "\n".join(
         [
             "[Script Info]",
@@ -56,8 +56,8 @@ def build_ass_subtitles(
             ),
             (
                 f"Style: HealingLyric,{font_name},{font_size},"
-                f"&H00E8F6FF,&H00C8E2FF,&H781E283A,&H8C0E141F,"
-                f"0,0,0,0,100,100,{spacing},0,1,1.5,2.0,2,"
+                f"&H00EEF8FF,&H00D4E6FF,&H3C0C121B,&H58060A12,"
+                f"0,0,0,0,100,100,{spacing},0,1,2.2,2.2,2,"
                 f"{preset.lyric_margin_l},{preset.lyric_margin_r},{preset.lyric_margin_v},1"
             ),
             "",
@@ -67,7 +67,10 @@ def build_ass_subtitles(
     )
 
     events: list[str] = []
-    override_tag = f"{{\\blur{blur:.1f}\\fad({fade_ms},{fade_ms})}}"
+    # 非对称呼吸淡入淡出：入场柔和 (fade_ms)，退场干脆 (约 48% 时长)，避免淡出尾段在深色水域背景上发灰难辨
+    fade_in_ms = fade_ms
+    fade_out_ms = min(240, max(120, int(round(fade_ms * 0.48)))) if fade_ms > 0 else 0
+    override_tag = f"{{\\blur{blur:.1f}\\fad({fade_in_ms},{fade_out_ms})}}"
     for line in lyrics:
         start_str = _fmt_ass_time(line.start)
         end_str = _fmt_ass_time(line.end)

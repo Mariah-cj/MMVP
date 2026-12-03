@@ -1,0 +1,23 @@
+{
+  "sdd-architecture-gate": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python .\\hooks\\sdd_gate.py",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .\\hooks\\sdd_gate.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

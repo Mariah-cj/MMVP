@@ -4,6 +4,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Local isolated ML models & HuggingFace cache
+.ml/
+
 # Secrets
 .env
 
@@ -17,3 +20,10 @@ projects/*/cache/
 # OS
 .DS_Store
 Thumbs.db
+
+# Coverage & studio runtime/test projects
+.coverage
+projects/.studio_workspace/
+projects/*_test/
+projects/mother_demo_30s/
+assets/avatars/characters.json
