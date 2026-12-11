@@ -22,7 +22,7 @@ SPECIFY_CONSTITUTION = REPO_ROOT / ".specify" / "memory" / "constitution.md"
 HOOK_SCRIPT = REPO_ROOT / ".agents" / "hooks" / "sdd_gate.py"
 
 LOWER_LAYERS = ("prep", "audio", "director", "engines", "render", "export")
-ALL_LAYERS = LOWER_LAYERS + ("studio", "cli")
+ALL_LAYERS = LOWER_LAYERS + ("agent", "studio", "cli")
 FOUNDATION_FILES = ("schemas.py", "config.py", "llm_policy.py")
 
 # Local-only helper modules whose network access checks local model/cache availability, not cloud LLM generation.
@@ -71,6 +71,18 @@ def test_c3_unidirectional_layer_imports() -> None:
         if not layer_dir.exists():
             continue
         for py_file in _iter_py_files(layer_dir):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for mod in _extract_imported_modules(tree):
+                if mod == "singsing.cli" or mod.startswith("singsing.cli."):
+                    violations.append(f"{py_file.relative_to(REPO_ROOT)} imports {mod}")
+                if mod == "singsing.studio" or mod.startswith("singsing.studio."):
+                    violations.append(f"{py_file.relative_to(REPO_ROOT)} imports {mod}")
+                if mod == "singsing.agent" or mod.startswith("singsing.agent."):
+                    violations.append(f"{py_file.relative_to(REPO_ROOT)} imports {mod}")
+
+    agent_dir = SRC_PKG / "agent"
+    if agent_dir.exists():
+        for py_file in _iter_py_files(agent_dir):
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             for mod in _extract_imported_modules(tree):
                 if mod == "singsing.cli" or mod.startswith("singsing.cli."):

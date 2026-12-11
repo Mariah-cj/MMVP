@@ -24,6 +24,7 @@ Thumbs.db
 # Coverage & studio runtime/test projects
 .coverage
 projects/.studio_workspace/
+projects/.studio_workspace_backup_*/
 projects/*_test/
 projects/mother_demo_30s/
 assets/avatars/characters.json

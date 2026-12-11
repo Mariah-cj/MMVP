@@ -787,5 +787,50 @@ def render_cmd(
     console.print(f"[bold green]渲染完成！[/bold green] 成片路径: [underline]{output_file}[/underline]")
 
 
+agent_app = typer.Typer(help="翻唱 MV 自主导演 Agent 调度命令（断点续跑与温和降级）")
+app.add_typer(agent_app, name="agent")
+
+
+@agent_app.command("run")
+def agent_run_cmd(
+    project_dir: Path = typer.Argument(..., help="工程目录（包含 project.json）"),
+    intent: str = typer.Option("", "--intent", "-i", help="创作想法与风格要求"),
+    resume: bool = typer.Option(True, "--resume/--no-resume", help="是否开启事件账本断点续跑"),
+    offline: bool = typer.Option(False, "--offline", help="强制纯离线降级模式（不访问外部大模型）"),
+    export_jianying: bool = typer.Option(True, "--export-jianying/--no-jianying", help="是否同步导出剪映草稿"),
+    max_retries: int = typer.Option(2, "--max-retries", help="单步物理量 Critic 失败最大自动重试次数"),
+) -> None:
+    """运行自主导演 Agent：感知分析 → 编剧 → 生图与质检 → 合成与导出（失败温和降级不中断）。"""
+    from singsing.agent import AgentOrchestrator
+
+    orch = AgentOrchestrator(project_dir)
+    summary = orch.run_autonomous(
+        user_intent=intent,
+        resume=resume,
+        offline=offline,
+        export_jianying=export_jianying,
+        max_retries=max_retries,
+    )
+    table = Table(title="Singsing Agent 执行摘要")
+    table.add_column("项目", style="cyan")
+    table.add_column("内容", style="white")
+    table.add_row("运行 ID", summary.run_id)
+    table.add_row("执行步骤", ", ".join(summary.executed_steps) or "无")
+    table.add_row("断点跳过", ", ".join(summary.skipped_steps) or "无")
+    table.add_row(
+        "降级记录",
+        "；".join(f"{d['step']}: {d['reason']}" for d in summary.degraded_steps) or "无（全量直出）",
+    )
+    table.add_row(
+        "模型调用与估算消耗",
+        f"{summary.cost_summary.get('total_calls', 0)} 次 / "
+        f"{summary.cost_summary.get('total_tokens', 0)} tokens / "
+        f"${summary.cost_summary.get('total_cost_usd', 0.0):.4f}",
+    )
+    table.add_row("成片路径", summary.output_video or "未生成")
+    table.add_row("剪映草稿", summary.draft_dir or "未导出")
+    console.print(table)
+
+
 if __name__ == "__main__":
     app()

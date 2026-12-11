@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import random
@@ -16,17 +18,20 @@ import shutil
 import threading
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
+from urllib.parse import quote
 
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field
 
+from singsing.agent import AgentCheckpoint, AgentOrchestrator
 from singsing.audio import extract_master_audio, parse_lyrics_input, probe_media_duration, split_lyrics_into_shots
 from singsing.config import AspectRatioLiteral, get_avatars_dir, get_character_designer_url
 from singsing.director import direct_project_storyboard, expand_creative_prompt, translate_zh_to_prompt_en
@@ -98,6 +103,8 @@ class Stage2SaveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     lip_amplitude: float = Field(default=1.0, ge=0.3, le=2.0)
+    expression_amplitude: float = Field(default=1.25, ge=0.3, le=2.0)
+    eye_blink_amplitude: float = Field(default=1.0, ge=0.0, le=2.0)
     head_motion_amplitude: float = Field(default=1.0, ge=0.0, le=2.0)
     stage_to_frame_transition: Literal["continuous_zoom_slide", "crossfade"] = "continuous_zoom_slide"
     selected_avatar_path: str | None = None
@@ -117,10 +124,26 @@ class ProjectPatchRequest(BaseModel):
     character_card_zh: str | None = None
     lyrics_raw_text: str | None = None
     aspect_ratio: AspectRatioLiteral | None = None
+    layout_mode: Literal["corner_pip", "split_stage"] | None = None
+    frame_position_override: Literal[
+        "auto",
+        "bottom_left",
+        "bottom_right",
+        "bottom_center",
+        "top_left",
+        "top_right",
+        "hidden",
+    ] | None = None
+    frame_scale: float | None = Field(default=None, ge=0.6, le=1.35)
+    frame_offset_x: int | None = Field(default=None, ge=-240, le=240)
+    frame_offset_y: int | None = Field(default=None, ge=-240, le=240)
+    show_vinyl: bool | None = None
     reference_strength: float | None = Field(default=None, ge=0.0, le=1.0)
     virtual_module_enabled: bool | None = None
     selected_avatar_path: str | None = None
     lip_amplitude: float | None = Field(default=None, ge=0.3, le=2.0)
+    expression_amplitude: float | None = Field(default=None, ge=0.3, le=2.0)
+    eye_blink_amplitude: float | None = Field(default=None, ge=0.0, le=2.0)
     head_motion_amplitude: float | None = Field(default=None, ge=0.0, le=2.0)
     stage_to_frame_transition: Literal["continuous_zoom_slide", "crossfade"] | None = None
 
@@ -185,10 +208,27 @@ class I2VActionRequest(BaseModel):
     force: bool = False
 
 
+class AgentChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(..., min_length=1, max_length=4000)
+    offline: bool = False
+
+
+class AgentConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    offline: bool = False
+    visual_backend: Literal["auto", "local", "zhipu", "comfyui"] = "auto"
+
+
 @dataclass
 class TaskState:
     status: Literal["idle", "running", "succeeded", "failed", "cancelled"] = "idle"
     task_name: str = ""
+    action_key: str = ""
+    progress: int = 0
+    step_detail: str = ""
     message: str = "就绪"
     error_code: str = ""
     logs: list[str] = field(default_factory=list)
@@ -488,6 +528,11 @@ def _build_project_payload(proj_dir: Path, project: Project, *, demo_mode: bool 
     gates = _compute_pipeline_gates(proj_dir, project)
     song_label = project.title.strip() or ("未命名作品" if gates["stage1_saved"] else "空白工作台")
 
+    singer_src = project.singer.source_video
+    driven_src = project.singer.driven_video
+    sbs_src = project.singer.side_by_side_video
+    jy_zip = proj_dir / "output" / "jianying_draft_bundle.zip"
+
     return {
         "project_name": proj_dir.name,
         "demo_mode": demo_mode,
@@ -497,6 +542,16 @@ def _build_project_payload(proj_dir: Path, project: Project, *, demo_mode: bool 
         "policy": _policy_status_payload(),
         "character_designer_url": get_character_designer_url(),
         "avatars": _list_available_avatars(),
+        "singer_video_url": (
+            f"/media/{singer_src}?t={now_ts}" if singer_src and (proj_dir / singer_src).exists() else None
+        ),
+        "driven_avatar_url": (
+            f"/media/{driven_src}?t={now_ts}" if driven_src and (proj_dir / driven_src).exists() else None
+        ),
+        "side_by_side_avatar_url": (
+            f"/media/{sbs_src}?t={now_ts}" if sbs_src and (proj_dir / sbs_src).exists() else None
+        ),
+        "jianying_zip_ready": jy_zip.exists(),
         "latest_video_url": (
             f"/media/{latest_mp4.relative_to(proj_dir).as_posix()}?t={now_ts}"
             if latest_mp4 is not None
@@ -553,7 +608,25 @@ def create_app(
             raise FileNotFoundError(f"[ERR_PROJECT_NOT_FOUND] 找不到工程文件: {(proj_dir / 'project.json').name}")
 
     pj_path = proj_dir / "project.json"
-    app = FastAPI(title="翻唱视频工作台", version="0.4.0")
+
+    @asynccontextmanager
+    async def _studio_lifespan(_app: FastAPI):
+        loop = asyncio.get_running_loop()
+        prev_handler = loop.get_exception_handler()
+
+        def _win_reset_filter(cur_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+            exc = context.get("exception")
+            if isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054:
+                return
+            if prev_handler is not None:
+                prev_handler(cur_loop, context)
+            else:
+                cur_loop.default_exception_handler(context)
+
+        loop.set_exception_handler(_win_reset_filter)
+        yield
+
+    app = FastAPI(title="翻唱视频工作台", version="0.4.0", lifespan=_studio_lifespan)
     gpu_lock = threading.Lock()
     state_lock = threading.Lock()
     cancel_event = threading.Event()
@@ -562,6 +635,7 @@ def create_app(
     app.state.task_state = task_state
     app.state.demo_mode = False
     app.state.active_dir = proj_dir
+    orchestrator = AgentOrchestrator(proj_dir)
 
     def _load_project() -> Project:
         if not pj_path.exists():
@@ -595,7 +669,25 @@ def create_app(
                 detail={"error_code": "ERR_STAGE_GATE_LOCKED", "detail": msg},
             )
 
-    def _launch_gpu_task(task_name: str, fn: Callable[[threading.Event], dict[str, Any]]) -> JSONResponse:
+    def _report_progress(pct: int, detail: str) -> None:
+        clamped = max(0, min(100, int(pct)))
+        clean_detail = detail.strip()
+        with state_lock:
+            task_state.progress = clamped
+            if clean_detail:
+                task_state.step_detail = clean_detail
+                task_state.message = f"{clean_detail} ({clamped}%)"
+                ts_line = f"[{time.strftime('%H:%M:%S')}] [{clamped}%] {clean_detail}"
+                if not task_state.logs or task_state.logs[-1] != ts_line:
+                    task_state.logs.append(ts_line)
+            task_state.updated_at = time.time()
+
+    def _launch_gpu_task(
+        task_name: str,
+        fn: Callable[[threading.Event], dict[str, Any]],
+        *,
+        action_key: str = "",
+    ) -> JSONResponse:
         acquired = gpu_lock.acquire(blocking=False)
         if not acquired:
             return JSONResponse(
@@ -610,7 +702,10 @@ def create_app(
         with state_lock:
             task_state.status = "running"
             task_state.task_name = task_name
-            task_state.message = f"正在执行：{task_name}"
+            task_state.action_key = action_key
+            task_state.progress = 5
+            task_state.step_detail = f"准备执行：{task_name}"
+            task_state.message = f"正在执行：{task_name} (5%)"
             task_state.error_code = ""
             task_state.logs = [f"[{time.strftime('%H:%M:%S')}] 开始执行 {task_name}"]
             task_state.updated_at = time.time()
@@ -622,9 +717,12 @@ def create_app(
                     if cancel_event.is_set():
                         task_state.status = "cancelled"
                         task_state.error_code = "ERR_TASK_CANCELLED"
+                        task_state.step_detail = f"已取消：{task_name}"
                         task_state.message = f"已取消：{task_name}"
                     else:
                         task_state.status = "succeeded"
+                        task_state.progress = 100
+                        task_state.step_detail = f"完成：{task_name}"
                         task_state.message = f"完成：{task_name}"
                         task_state.last_result = res
                     task_state.logs.append(f"[{time.strftime('%H:%M:%S')}] {task_state.message}")
@@ -633,6 +731,7 @@ def create_app(
                 with state_lock:
                     task_state.status = "failed"
                     task_state.error_code = "ERR_SHOT_LOCKED"
+                    task_state.step_detail = str(exc)
                     task_state.message = str(exc)
                     task_state.logs.append(f"[ERR_SHOT_LOCKED] {exc}")
                     task_state.updated_at = time.time()
@@ -640,6 +739,7 @@ def create_app(
                 with state_lock:
                     task_state.status = "failed"
                     task_state.error_code = "ERR_MODEL_POLICY_BLOCKED"
+                    task_state.step_detail = str(exc)
                     task_state.message = str(exc)
                     task_state.logs.append(f"[ERR_MODEL_POLICY_BLOCKED] {exc}")
                     task_state.updated_at = time.time()
@@ -647,6 +747,7 @@ def create_app(
                 with state_lock:
                     task_state.status = "failed"
                     task_state.error_code = "ERR_INVALID_STAGE_DEPENDENCY"
+                    task_state.step_detail = str(exc)
                     task_state.message = str(exc)
                     task_state.logs.append(f"[ERR_INVALID_STAGE_DEPENDENCY] {exc}")
                     task_state.updated_at = time.time()
@@ -654,6 +755,7 @@ def create_app(
                 with state_lock:
                     task_state.status = "failed"
                     task_state.error_code = "ERR_TASK_FAILED"
+                    task_state.step_detail = str(exc)
                     task_state.message = str(exc)
                     task_state.logs.append(f"[FAILED] {exc}")
                     task_state.updated_at = time.time()
@@ -667,7 +769,13 @@ def create_app(
 
         return JSONResponse(
             status_code=202 if not run_sync_for_tests else 200,
-            content={"status": task_state.status, "task_name": task_name},
+            content={
+                "status": task_state.status,
+                "task_name": task_name,
+                "action_key": action_key,
+                "progress": task_state.progress,
+                "step_detail": task_state.step_detail,
+            },
         )
 
     @app.get("/", response_class=HTMLResponse)
@@ -675,6 +783,10 @@ def create_app(
         if STATIC_INDEX.exists():
             return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
         return HTMLResponse("<h1>翻唱视频工作台静态页面缺失</h1>", status_code=500)
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon_empty() -> Response:
+        return Response(status_code=204)
 
     @app.get("/api/project")
     def get_project_api() -> dict[str, Any]:
@@ -698,10 +810,16 @@ def create_app(
             )
             proj.save(pj_path)
             app.state.demo_mode = True
+            sess = orchestrator._load_session()
+            sess.checkpoint = AgentCheckpoint.FINAL if proj.pipeline_state.stage4_rendered else AgentCheckpoint.STORYBOARD
+            sess.pending_confirmation = not proj.pipeline_state.stage4_rendered
+            sess.append_message("assistant", f"已为你载入默认样例《{proj.title}》（共 {len(proj.shots)} 镜），可在右侧实时画布体验或继续对话微调。")
+            orchestrator._save_session(sess)
             return _build_project_payload(proj_dir, proj, demo_mode=True)
 
         blank = _reset_workspace_to_blank(proj_dir)
         app.state.demo_mode = False
+        orchestrator.reset_session()
         return _build_project_payload(proj_dir, blank, demo_mode=False)
 
     @app.post("/api/materials/media")
@@ -743,7 +861,13 @@ def create_app(
                 if prep_res.audio_path and prep_res.audio_path.exists():
                     shutil.copy2(prep_res.audio_path, audio_dst)
                     proj.audio_path = audio_dst.relative_to(proj_dir).as_posix()
-                proj.duration = max(0.5, float(prep_res.duration))
+                    try:
+                        proj.duration = max(0.5, float(probe_media_duration(audio_dst)))
+                    except Exception:
+                        proj.duration = max(0.5, float(prep_res.duration))
+                else:
+                    proj.duration = max(0.5, float(prep_res.duration))
+                proj.singer.driven_video = None
             except Exception as exc:  # noqa: BLE001
                 # 回退：直接拷贝为视频源并抽取音轨
                 singer_dst = media_dir / f"singer_1x1{suffix}"
@@ -868,6 +992,7 @@ def create_app(
         proj.pipeline_state = PipelineState()
         proj.save(pj_path)
         app.state.demo_mode = False
+        orchestrator.reset_session()
         return _build_project_payload(proj_dir, proj, demo_mode=False)
 
     @app.post("/api/pipeline/stage2/save")
@@ -875,6 +1000,8 @@ def create_app(
         proj = _load_project()
         _require_gate(proj.pipeline_state.stage1_saved, "请先完成并保存「一、故事 / 氛围与素材输入」。")
         proj.singer.lip_amplitude = req.lip_amplitude
+        proj.singer.expression_amplitude = req.expression_amplitude
+        proj.singer.eye_blink_amplitude = req.eye_blink_amplitude
         proj.singer.head_motion_amplitude = req.head_motion_amplitude
         proj.style.stage_to_frame_transition = req.stage_to_frame_transition
         if req.selected_avatar_path is not None:
@@ -898,10 +1025,13 @@ def create_app(
     def clear_stage2_api() -> dict[str, Any]:
         proj = _load_project()
         proj.singer.lip_amplitude = 1.0
+        proj.singer.expression_amplitude = 1.25
+        proj.singer.eye_blink_amplitude = 1.0
         proj.singer.head_motion_amplitude = 1.0
         proj.style.stage_to_frame_transition = "continuous_zoom_slide"
         proj.selected_avatar_path = None
         proj.singer.driven_video = None
+        proj.singer.side_by_side_video = None
         proj.pipeline_state.stage2_saved = False
         proj.pipeline_state.stage3_saved = False
         proj.pipeline_state.stage4_rendered = False
@@ -929,8 +1059,27 @@ def create_app(
             proj.character_card_zh = req.character_card_zh
         if req.lyrics_raw_text is not None:
             _parse_and_assign_lyrics(proj, req.lyrics_raw_text)
+        avatar_or_motion_changed = False
         if req.aspect_ratio is not None and req.aspect_ratio != proj.aspect_ratio:
             proj.aspect_ratio = req.aspect_ratio
+            proj.pipeline_state.stage4_rendered = False
+        if req.layout_mode is not None and req.layout_mode != proj.style.layout_mode:
+            proj.style.layout_mode = req.layout_mode
+            proj.pipeline_state.stage4_rendered = False
+        if req.frame_position_override is not None and req.frame_position_override != proj.style.frame_position_override:
+            proj.style.frame_position_override = req.frame_position_override
+            proj.pipeline_state.stage4_rendered = False
+        if req.frame_scale is not None and abs(req.frame_scale - proj.style.frame_scale) > 1e-4:
+            proj.style.frame_scale = req.frame_scale
+            proj.pipeline_state.stage4_rendered = False
+        if req.frame_offset_x is not None and req.frame_offset_x != proj.style.frame_offset_x:
+            proj.style.frame_offset_x = req.frame_offset_x
+            proj.pipeline_state.stage4_rendered = False
+        if req.frame_offset_y is not None and req.frame_offset_y != proj.style.frame_offset_y:
+            proj.style.frame_offset_y = req.frame_offset_y
+            proj.pipeline_state.stage4_rendered = False
+        if req.show_vinyl is not None and req.show_vinyl != proj.style.show_vinyl:
+            proj.style.show_vinyl = req.show_vinyl
             proj.pipeline_state.stage4_rendered = False
         if req.reference_strength is not None:
             proj.reference_strength = req.reference_strength
@@ -950,11 +1099,30 @@ def create_app(
                     raise HTTPException(status_code=403, detail="禁止选择角色目录之外的文件。") from exc
                 if not cand.exists() or not cand.is_file():
                     raise HTTPException(status_code=404, detail="所选角色图像文件不存在。")
-            proj.selected_avatar_path = sel or None
+            new_sel = sel or None
+            if new_sel != proj.selected_avatar_path:
+                avatar_or_motion_changed = True
+            proj.selected_avatar_path = new_sel
         if req.lip_amplitude is not None:
+            if abs(req.lip_amplitude - proj.singer.lip_amplitude) > 1e-4:
+                avatar_or_motion_changed = True
             proj.singer.lip_amplitude = req.lip_amplitude
+        if req.expression_amplitude is not None:
+            if abs(req.expression_amplitude - proj.singer.expression_amplitude) > 1e-4:
+                avatar_or_motion_changed = True
+            proj.singer.expression_amplitude = req.expression_amplitude
+        if req.eye_blink_amplitude is not None:
+            if abs(req.eye_blink_amplitude - proj.singer.eye_blink_amplitude) > 1e-4:
+                avatar_or_motion_changed = True
+            proj.singer.eye_blink_amplitude = req.eye_blink_amplitude
         if req.head_motion_amplitude is not None:
+            if abs(req.head_motion_amplitude - proj.singer.head_motion_amplitude) > 1e-4:
+                avatar_or_motion_changed = True
             proj.singer.head_motion_amplitude = req.head_motion_amplitude
+        if avatar_or_motion_changed:
+            proj.singer.driven_video = None
+            proj.singer.side_by_side_video = None
+            proj.pipeline_state.stage4_rendered = False
         if req.stage_to_frame_transition is not None:
             proj.style.stage_to_frame_transition = req.stage_to_frame_transition
         proj.save(pj_path)
@@ -1359,10 +1527,12 @@ def create_app(
             s_cur.seed = new_seed
             p_cur.pipeline_state.stage4_rendered = False
             p_cur.save(pj_path)
+            _report_progress(25, f"正在重绘分镜 {shot_id}...")
             res = generate_story_images(proj_dir, backend=body.backend, shot_ids=[shot_id], force=True)
+            _report_progress(95, f"分镜 {shot_id} 重绘完成")
             return {"generated": res.generated, "backend": res.backend, "seed": new_seed}
 
-        return _launch_gpu_task(f"单镜重抽 {shot_id}", _do_reroll)
+        return _launch_gpu_task(f"单镜重抽 {shot_id}", _do_reroll, action_key=f"reroll:{shot_id}")
 
     @app.post("/api/reference-image")
     async def upload_reference_image_api(file: UploadFile = File(...)) -> dict[str, Any]:
@@ -1399,10 +1569,12 @@ def create_app(
         def _do_direct(ev: threading.Event) -> dict[str, Any]:
             if ev.is_set():
                 return {"cancelled": True}
+            _report_progress(30, "AI 导演正在重新编排分镜剧本...")
             res = direct_project_storyboard(proj_dir, offline=body.offline)
+            _report_progress(95, "分镜剧本刷新完成")
             return {"backend": res.backend, "updated_shots": res.updated_shots, "skipped_locked": res.skipped_locked}
 
-        return _launch_gpu_task("AI 导演刷新分镜剧本", _do_direct)
+        return _launch_gpu_task("AI 导演刷新分镜剧本", _do_direct, action_key="direct")
 
     @app.post("/api/actions/drive-avatar")
     def action_drive_avatar_api() -> JSONResponse:
@@ -1415,11 +1587,10 @@ def create_app(
                     "detail": "当前已关闭「启用虚拟人物模块」（纯实拍模式），无法执行虚拟人物驱动。",
                 },
             )
-        _require_gate(proj.pipeline_state.stage1_saved, "请先保存步骤一的构思与素材。")
         if not proj.singer.source_video:
             return JSONResponse(
                 status_code=400,
-                content={"error_code": "ERR_INVALID_STAGE_DEPENDENCY", "detail": "请先完成自拍 1:1 预处理视频再驱动虚拟形象。"},
+                content={"error_code": "ERR_INVALID_STAGE_DEPENDENCY", "detail": "请先上传演唱视频素材再驱动虚拟人物。"},
             )
 
         def _do_drive(ev: threading.Event) -> dict[str, Any]:
@@ -1435,25 +1606,52 @@ def create_app(
             opts = LivePortraitOptions.from_preset(AvatarDrivePreset.CARTOON_HOOD, size=512).apply_motion_controls(
                 lip_amplitude=p_cur.singer.lip_amplitude,
                 head_motion_amplitude=p_cur.singer.head_motion_amplitude,
-            )
-            out_v = proj_dir / "prep" / "avatar_1x1.mp4"
-            res = drive_avatar(
-                avatar_image=avatar_p,
-                driving_video=(proj_dir / src_rel),
-                out_video=out_v,
-                audio_path=(proj_dir / p_cur.audio_path),
-                options=opts,
+                expression_amplitude=p_cur.singer.expression_amplitude,
+                eye_blink_amplitude=p_cur.singer.eye_blink_amplitude,
             )
             media_dir = proj_dir / "assets" / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
-            dst_v = media_dir / out_v.name
-            shutil.copy2(res.video_path, dst_v)
-            p_cur.singer.driven_video = dst_v.relative_to(proj_dir).as_posix()
+            dst_v = media_dir / "avatar_1x1.mp4"
+            dst_sbs = media_dir / "avatar_sbs.mp4"
+            audio_p = (proj_dir / p_cur.audio_path) if p_cur.audio_path and (proj_dir / p_cur.audio_path).exists() else None
+            res = drive_avatar(
+                avatar_image=avatar_p,
+                driving_video=(proj_dir / src_rel),
+                out_video=dst_v,
+                audio_path=audio_p,
+                side_by_side=dst_sbs,
+                options=opts,
+                progress_cb=_report_progress,
+            )
+            p_cur.singer.driven_video = res.video_path.relative_to(proj_dir).as_posix()
+            if res.side_by_side_path and res.side_by_side_path.exists():
+                p_cur.singer.side_by_side_video = res.side_by_side_path.relative_to(proj_dir).as_posix()
+            p_cur.pipeline_state.stage2_saved = True
             p_cur.pipeline_state.stage4_rendered = False
             p_cur.save(pj_path)
-            return {"frame_count": res.frame_count, "driven_video": p_cur.singer.driven_video}
+            # 写入指纹缓存供后续一键合成直接复用
+            st = avatar_p.stat()
+            fp = {
+                "driver_ver": "v2_padded_exp",
+                "avatar_name": avatar_p.name,
+                "avatar_size": st.st_size,
+                "avatar_mtime_ns": st.st_mtime_ns,
+                "source_video": p_cur.singer.source_video,
+                "lip_amplitude": round(float(p_cur.singer.lip_amplitude), 3),
+                "expression_amplitude": round(float(p_cur.singer.expression_amplitude), 3),
+                "eye_blink_amplitude": round(float(p_cur.singer.eye_blink_amplitude), 3),
+                "head_motion_amplitude": round(float(p_cur.singer.head_motion_amplitude), 3),
+            }
+            (media_dir / ".avatar_drive_meta.json").write_text(json.dumps(fp, ensure_ascii=False, indent=2), encoding="utf-8")
+            return {
+                "frame_count": res.frame_count,
+                "missed_frames": res.missed_frames,
+                "hit_rate": res.hit_rate,
+                "driven_video": p_cur.singer.driven_video,
+                "side_by_side_video": p_cur.singer.side_by_side_video,
+            }
 
-        return _launch_gpu_task("虚拟歌手动作驱动", _do_drive)
+        return _launch_gpu_task("虚拟人物专项驱动与同步调优", _do_drive, action_key="drive-avatar")
 
     @app.post("/api/actions/gen-i2v")
     def action_gen_i2v_api(req: I2VActionRequest | None = None) -> JSONResponse:
@@ -1465,7 +1663,12 @@ def create_app(
         def _do_i2v(ev: threading.Event) -> dict[str, Any]:
             if ev.is_set():
                 return {"cancelled": True}
-            res = generate_i2v_clips(proj_dir, shot_ids=body.shot_ids, force=body.force)
+            res = generate_i2v_clips(
+                proj_dir,
+                shot_ids=body.shot_ids,
+                force=body.force,
+                progress_cb=_report_progress,
+            )
             return {
                 "generated": res.generated,
                 "skipped": res.skipped,
@@ -1473,7 +1676,7 @@ def create_app(
                 "backend": res.backend,
             }
 
-        return _launch_gpu_task("生成勾选分镜动态短片 (I2V)", _do_i2v)
+        return _launch_gpu_task("生成勾选分镜动态短片 (I2V)", _do_i2v, action_key="gen-i2v")
 
     @app.post("/api/actions/render")
     def action_render_api() -> JSONResponse:
@@ -1496,9 +1699,13 @@ def create_app(
             if ev.is_set():
                 return {"cancelled": True}
             p_cur = Project.load(pj_path)
+            orchestrator._sync_audio_duration(p_cur)
+            p_cur = Project.load(pj_path)
+
             # 1. 自动补齐缺失分镜底图（无 GPU/云端密钥时使用治愈水彩空白画纸平滑兜底）
             missing = [s for s in p_cur.shots if not s.image_path or not (proj_dir / s.image_path).exists()]
             if missing:
+                _report_progress(12, f"正在补齐 {len(missing)} 镜缺失分镜原画...")
                 try:
                     generate_story_images(proj_dir, backend="auto")
                     p_cur = Project.load(pj_path)
@@ -1512,17 +1719,43 @@ def create_app(
                             generate_blank_watercolor_backdrop(w, h, out_png, seed=s.seed or (77 + idx))
                             s.image_path = out_png.relative_to(proj_dir).as_posix()
                     p_cur.save(pj_path)
-            # 2. 对勾选动态短片但未生成的分镜自动执行 I2V（无密钥自动静默回退静态）
-            if any(s.visual_mode == VisualMode.I2V_CLIP and not s.video_path for s in p_cur.shots):
-                generate_i2v_clips(proj_dir)
 
+            # 2. 若开启虚拟人物模块且具备演唱视频，自动基于当前选定角色立绘执行驱动（已驱动且参数未变则复用）
+            drv_warn: str | None = None
+            if p_cur.virtual_module_enabled and p_cur.singer.source_video:
+                _report_progress(25, "检查并驱动选定虚拟人物形象...")
+                _, drv_warn = orchestrator.ensure_virtual_avatar_driven(
+                    p_cur,
+                    run_id=uuid.uuid4().hex[:10],
+                    checkpoint=AgentCheckpoint.FINAL.value,
+                    offline=run_sync_for_tests,
+                    progress_cb=lambda pct, msg: _report_progress(min(54, 25 + int(pct * 0.28)), msg),
+                )
+                p_cur = Project.load(pj_path)
+                if drv_warn:
+                    with state_lock:
+                        task_state.logs.append(f"[{time.strftime('%H:%M:%S')}] [提示] {drv_warn}")
+
+            # 3. 对勾选动态短片但未生成的分镜自动执行 I2V（无密钥自动静默回退静态）
+            if any(s.visual_mode == VisualMode.I2V_CLIP and not s.video_path for s in p_cur.shots):
+                _report_progress(56, "正在生成勾选分镜的动态短片 (I2V)...")
+                generate_i2v_clips(
+                    proj_dir,
+                    progress_cb=lambda pct, msg: _report_progress(min(74, 56 + int(pct * 0.18)), msg),
+                )
+
+            _report_progress(76, "正在通过 FFmpeg 合成最终 MV 视频与字幕...")
             out_mp4 = render_project(proj_dir, out_path=proj_dir / "output" / "preview.mp4", use_hw_accel=True)
+            _report_progress(96, "正在保存工程状态与校验成片...")
             p_done = Project.load(pj_path)
             p_done.pipeline_state.stage4_rendered = True
             p_done.save(pj_path)
-            return {"output_video": out_mp4.relative_to(proj_dir).as_posix()}
+            result: dict[str, Any] = {"output_video": out_mp4.relative_to(proj_dir).as_posix()}
+            if drv_warn:
+                result["warning"] = drv_warn
+            return result
 
-        return _launch_gpu_task("一键合成预览 MV", _do_render)
+        return _launch_gpu_task("一键合成预览 MV", _do_render, action_key="render")
 
     @app.post("/api/actions/export-jianying")
     def action_export_jy_api() -> JSONResponse:
@@ -1544,9 +1777,27 @@ def create_app(
         def _do_export(ev: threading.Event) -> dict[str, Any]:
             if ev.is_set():
                 return {"cancelled": True}
+            _report_progress(25, "正在导出透明复合相框轨与剪映多轨草稿...")
             res = export_jianying_draft(proj_dir)
+            _report_progress(75, "正在打包剪映草稿压缩包供保存...")
+            p_cur = Project.load(pj_path)
+            safe_title = "".join(ch for ch in (p_cur.title.strip() or "Singsing_MV") if ch not in r'\/:*?"<>|').strip() or "Singsing_MV"
+            zip_path = proj_dir / "output" / "jianying_draft_bundle.zip"
+            zip_path.parent.mkdir(parents=True, exist_ok=True)
+            folder_root = f"Singsing_{safe_title}"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for fpath in sorted(res.draft_dir.rglob("*")):
+                    if fpath.is_file():
+                        arcname = f"{folder_root}/{fpath.relative_to(res.draft_dir).as_posix()}"
+                        zf.write(fpath, arcname=arcname)
+                preview_mp4 = proj_dir / "output" / "preview.mp4"
+                if preview_mp4.is_file():
+                    zf.write(preview_mp4, arcname=f"{folder_root}/{preview_mp4.name}")
+            _report_progress(95, "剪映草稿已就绪，即将保存")
             return {
                 "draft_dir": res.draft_dir.relative_to(proj_dir).as_posix(),
+                "download_url": "/api/actions/export-jianying/download",
+                "suggested_filename": f"{safe_title}_剪映草稿.zip",
                 "composite_singer_path": (
                     res.composite_singer_path.relative_to(proj_dir).as_posix()
                     if res.composite_singer_path
@@ -1554,7 +1805,28 @@ def create_app(
                 ),
             }
 
-        return _launch_gpu_task("导出剪辑透明合并轨草稿", _do_export)
+        return _launch_gpu_task("导出剪辑透明合并轨草稿", _do_export, action_key="export-jianying")
+
+    @app.get("/api/actions/export-jianying/download")
+    def download_jianying_draft_api() -> FileResponse:
+        proj = _load_project()
+        zip_path = (proj_dir / "output" / "jianying_draft_bundle.zip").resolve()
+        try:
+            zip_path.relative_to(proj_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="禁止访问越权路径。") from exc
+        if not zip_path.exists() or not zip_path.is_file():
+            raise HTTPException(status_code=404, detail="尚未导出剪映草稿压缩包，请先点击「导出剪辑草稿」。")
+        safe_title = "".join(ch for ch in (proj.title.strip() or "Singsing_MV") if ch not in r'\/:*?"<>|').strip() or "Singsing_MV"
+        dl_name = f"{safe_title}_剪映草稿.zip"
+        encoded = quote(dl_name)
+        return FileResponse(
+            zip_path,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f"attachment; filename=\"singsing_jianying_draft.zip\"; filename*=UTF-8''{encoded}"
+            },
+        )
 
     @app.post("/api/actions/cancel")
     def action_cancel_api() -> dict[str, Any]:
@@ -1571,6 +1843,9 @@ def create_app(
             return {
                 "status": task_state.status,
                 "task_name": task_state.task_name,
+                "action_key": task_state.action_key,
+                "progress": task_state.progress,
+                "step_detail": task_state.step_detail,
                 "message": task_state.message,
                 "error_code": task_state.error_code,
                 "logs": list(task_state.logs[-30:]),
@@ -1588,6 +1863,117 @@ def create_app(
         if not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="找不到指定媒体文件。")
         return FileResponse(target)
+
+    @app.get("/api/agent/state")
+    def agent_state_api() -> dict[str, Any]:
+        proj = _load_project()
+        return {
+            **orchestrator.get_state(),
+            **_build_project_payload(proj_dir, proj, demo_mode=bool(app.state.demo_mode)),
+        }
+
+    @app.post("/api/agent/chat")
+    def agent_chat_api(req: AgentChatRequest) -> JSONResponse:
+        if not gpu_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error_code": "ERR_TASK_ALREADY_RUNNING",
+                    "detail": f"当前已有任务正在执行（{task_state.task_name}），请稍候再发送指令。",
+                },
+            )
+        try:
+            state = orchestrator.handle_chat(req.message, offline=req.offline)
+            proj = _load_project()
+            return JSONResponse(
+                status_code=200,
+                content={
+                    **state,
+                    **_build_project_payload(proj_dir, proj, demo_mode=bool(app.state.demo_mode)),
+                },
+            )
+        except FreeModelPolicyError as exc:
+            return JSONResponse(status_code=403, content={"error_code": "ERR_MODEL_POLICY_BLOCKED", "detail": str(exc)})
+        finally:
+            gpu_lock.release()
+
+    @app.post("/api/agent/confirm")
+    def agent_confirm_api(req: AgentConfirmRequest | None = None) -> JSONResponse:
+        body = req or AgentConfirmRequest()
+        cur_sess = orchestrator._load_session()
+        if cur_sess.checkpoint in (AgentCheckpoint.STORYBOARD, AgentCheckpoint.VISUALS):
+            next_label = "生成画面预览" if cur_sess.checkpoint == AgentCheckpoint.STORYBOARD else "合成最终成片"
+
+            def _do_confirm_heavy(ev: threading.Event) -> dict[str, Any]:
+                if ev.is_set():
+                    return {"cancelled": True}
+                return orchestrator.confirm_checkpoint(
+                    offline=body.offline,
+                    visual_backend=body.visual_backend,
+                    progress_cb=_report_progress,
+                )
+
+            return _launch_gpu_task(f"Agent 确认推进：{next_label}", _do_confirm_heavy, action_key="agent-confirm")
+
+        if not gpu_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error_code": "ERR_TASK_ALREADY_RUNNING",
+                    "detail": f"当前已有任务正在执行（{task_state.task_name}），请等待完成。",
+                },
+            )
+        try:
+            state = orchestrator.confirm_checkpoint(offline=body.offline, visual_backend=body.visual_backend)
+            proj = _load_project()
+            return JSONResponse(
+                status_code=200,
+                content={
+                    **state,
+                    **_build_project_payload(proj_dir, proj, demo_mode=bool(app.state.demo_mode)),
+                },
+            )
+        except FreeModelPolicyError as exc:
+            return JSONResponse(status_code=403, content={"error_code": "ERR_MODEL_POLICY_BLOCKED", "detail": str(exc)})
+        finally:
+            gpu_lock.release()
+
+    @app.post("/api/agent/undo")
+    def agent_undo_api() -> JSONResponse:
+        if not gpu_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error_code": "ERR_TASK_ALREADY_RUNNING",
+                    "detail": f"当前已有任务正在执行（{task_state.task_name}），请等待完成。",
+                },
+            )
+        try:
+            state = orchestrator.undo_checkpoint()
+            proj = _load_project()
+            return JSONResponse(
+                status_code=200,
+                content={
+                    **state,
+                    **_build_project_payload(proj_dir, proj, demo_mode=bool(app.state.demo_mode)),
+                },
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"error_code": "ERR_AGENT_UNDO_UNAVAILABLE", "detail": str(exc)},
+            )
+        finally:
+            gpu_lock.release()
+
+    @app.post("/api/agent/reset")
+    def agent_reset_api() -> dict[str, Any]:
+        orchestrator.reset_session()
+        proj = _load_project()
+        return {
+            **orchestrator.get_state(),
+            **_build_project_payload(proj_dir, proj, demo_mode=bool(app.state.demo_mode)),
+        }
 
     return app
 

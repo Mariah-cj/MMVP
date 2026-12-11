@@ -10,6 +10,8 @@ from singsing.engines.liveportrait import (
     LivePortraitOptions,
     drive_avatar,
     get_default_avatar_path,
+    prepare_avatar_portrait_square,
+    resolve_project_avatar_path,
 )
 from singsing.engines.story import (
     ComfyUIClient,
@@ -30,4 +32,6 @@ __all__ = [
     "generate_i2v_clips",
     "generate_story_images",
     "get_default_avatar_path",
+    "prepare_avatar_portrait_square",
+    "resolve_project_avatar_path",
 ]

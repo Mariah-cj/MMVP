@@ -584,3 +584,197 @@ def test_studio_v4_shots_and_character_designer_crud(tmp_path: Path, monkeypatch
     assert client.delete("/api/avatars/builtin:ggbond_classic_early").status_code == 400
     assert client.delete("/api/avatars/..%5Cpyproject.toml").status_code in (403, 404)
 
+
+def test_non_occluding_layouts_i2v_motion_and_busy_progress_ui(tmp_path: Path) -> None:
+    """验证防遮挡双构图几何（AC-8）、动态短片动作提示词（AC-6）及工作台进度与按钮锁定（AC-6）。"""
+    from singsing.config import get_canvas_preset
+    from singsing.engines.i2v import synthesize_i2v_prompt
+    from singsing.render.compositor import _build_video_shot_filter
+    from singsing.schemas import CameraMotion, Shot, VisualMode
+
+    # 1. 验证四种比例下 corner_pip 占宽 <= 32% 且与中央 40%×40% 核心区零重叠；split_stage 0% 遮挡上方故事画布
+    for ratio in ("9:16", "16:9", "3:4", "4:3"):
+        cp = get_canvas_preset(ratio, layout_mode="corner_pip")
+        assert cp.polaroid.inner_w == cp.polaroid.inner_h
+        assert cp.polaroid.card_w / cp.width <= 0.32
+        cx0, cx1 = cp.width * 0.30, cp.width * 0.70
+        cy0, cy1 = cp.height * 0.30, cp.height * 0.70
+        for slot in cp.frame_slots.values():
+            sx0, sy0 = slot.card_x, slot.card_y
+            sx1 = sx0 + cp.polaroid.card_w * slot.scale
+            sy1 = sy0 + cp.polaroid.card_h * slot.scale
+            assert sx0 >= 0 and sy0 >= 0 and sx1 <= cp.width and sy1 <= cp.height
+            overlaps_center = (sx0 < cx1 and sx1 > cx0) and (sy0 < cy1 and sy1 > cy0)
+            assert not overlaps_center, f"{ratio} corner_pip 槽位不应遮挡中央故事主区"
+
+        sp = get_canvas_preset(ratio, layout_mode="split_stage")
+        assert sp.story_canvas_height is not None
+        assert sp.story_canvas_height < sp.height
+        for slot in sp.frame_slots.values():
+            assert slot.card_y >= sp.story_canvas_height, f"{ratio} split_stage 相框必须严格位于下方舞台区"
+
+    # 2. 验证 I2V 运动提示词结合运镜与场景动态动词，且合成器滤镜平滑拉伸短于分镜的视频
+    sh = Shot(
+        id="shot_02",
+        start=0.0,
+        end=6.0,
+        lyric_text="她是如此年轻 扎着过肩马尾",
+        scene_description_zh="暖金逆光中扎着过肩马尾的年轻女子回眸微笑",
+        prompt_en="graceful young woman with ponytail in warm meadow, watercolor",
+        camera_motion=CameraMotion.ZOOM_IN,
+        visual_mode=VisualMode.I2V_CLIP,
+    )
+    motion_prompt = synthesize_i2v_prompt(sh)
+    assert "dolly-in" in motion_prompt.lower()
+    assert "hair" in motion_prompt.lower() or "swaying" in motion_prompt.lower()
+
+    flt = _build_video_shot_filter(0, "shot_0", 6.5, get_canvas_preset("9:16", layout_mode="split_stage"), 30, src_duration=5.0)
+    assert "tpad=stop_mode=clone" in flt
+    assert "setpts=" in flt and "*(PTS-STARTPTS)" in flt
+    assert "scale=1080:1248" in flt
+
+    # 3. 验证工作台任务进度接口字段、构图模式切换与前端按钮锁/进度条标记
+    proj_dir = _make_studio_project(tmp_path)
+    app = create_app(proj_dir, run_sync_for_tests=True)
+    client = TestClient(app)
+
+    r_layout = client.patch("/api/project", json={"layout_mode": "split_stage"})
+    assert r_layout.status_code == 200
+    assert r_layout.json()["project"]["style"]["layout_mode"] == "split_stage"
+
+    r_task = client.get("/api/tasks/current")
+    assert r_task.status_code == 200
+    t_data = r_task.json()
+    assert "progress" in t_data and "step_detail" in t_data and "action_key" in t_data
+
+    html = client.get("/").text
+    assert 'id="layoutModeSelect"' in html
+    assert 'id="globalTaskBanner"' in html
+    assert "syncBusyButtons(" in html
+    assert "data-async-btn" in html
+    assert "controls autoplay muted loop playsinline" in html
+
+
+def test_avatar_studio_frame_tuning_and_jianying_zip_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证独立虚拟人物工坊四项幅度调节（AC-7）、相框四角位置/缩放/偏移（AC-9）与剪映草稿压缩包下载（AC-7）。"""
+    import io
+    import zipfile
+    from singsing.config import get_canvas_preset
+    from singsing.engines.liveportrait import AvatarDrivePreset, DriveAvatarResult, LivePortraitOptions
+    from singsing.render.compositor import _group_visible_frame_segments
+    from singsing.schemas import FramePosition, Shot
+
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    monkeypatch.setattr("singsing.studio.server.generate_i2v_clips", lambda *_a, **_kw: None)
+
+    # 1. 验证表情与眨眼四项滑块单调生效与命中率属性
+    o_low = LivePortraitOptions.from_preset(AvatarDrivePreset.CARTOON_HOOD).apply_motion_controls(
+        expression_amplitude=0.6, eye_blink_amplitude=0.5
+    )
+    o_hi = LivePortraitOptions.from_preset(AvatarDrivePreset.CARTOON_HOOD).apply_motion_controls(
+        expression_amplitude=1.6, eye_blink_amplitude=1.5
+    )
+    assert o_hi.expression_scale > o_low.expression_scale
+    assert o_hi.eye_retarget_scale > o_low.eye_retarget_scale
+    drv_res = DriveAvatarResult(Path("a.mp4"), None, frame_count=100, missed_frames=4, fps=30.0, elapsed_sec=2.0)
+    assert drv_res.hit_rate == 0.96
+
+    # 2. 验证四角槽位（含 top_left / top_right）与位置覆盖逻辑
+    for ratio in ("9:16", "16:9", "3:4", "4:3"):
+        cp = get_canvas_preset(ratio, layout_mode="corner_pip")
+        assert "top_left" in cp.frame_slots and "top_right" in cp.frame_slots
+    shots = [
+        Shot(id="shot_01", start=0.0, end=3.0, frame_position=FramePosition.BOTTOM_LEFT),
+        Shot(id="shot_02", start=3.0, end=6.0, frame_position=FramePosition.BOTTOM_RIGHT),
+    ]
+    assert _group_visible_frame_segments(shots, "hidden") == []
+    forced = _group_visible_frame_segments(shots, "top_right")
+    assert len(forced) == 1 and forced[0][0] == FramePosition.TOP_RIGHT
+
+    # 3. 验证工作台接口：虚拟人物参数 + 相框位置/缩放/偏移 + 剪映导出 ZIP 下载
+    proj_dir = _make_studio_project(tmp_path)
+    app = create_app(proj_dir, run_sync_for_tests=True)
+    client = TestClient(app)
+
+    r_patch = client.patch(
+        "/api/project",
+        json={
+            "expression_amplitude": 1.45,
+            "eye_blink_amplitude": 1.2,
+            "frame_position_override": "top_left",
+            "frame_scale": 0.85,
+            "frame_offset_x": 24,
+            "frame_offset_y": -16,
+            "show_vinyl": False,
+        },
+    )
+    assert r_patch.status_code == 200
+    p_data = r_patch.json()["project"]
+    assert p_data["singer"]["expression_amplitude"] == 1.45
+    assert p_data["singer"]["eye_blink_amplitude"] == 1.2
+    assert p_data["style"]["frame_position_override"] == "top_left"
+    assert p_data["style"]["frame_scale"] == 0.85
+    assert p_data["style"]["frame_offset_x"] == 24
+    assert p_data["style"]["frame_offset_y"] == -16
+    assert p_data["style"]["show_vinyl"] is False
+
+    # 先合成预览解锁导出，再导出剪映草稿并下载 ZIP
+    assert client.post("/api/actions/render").status_code == 200
+    r_exp = client.post("/api/actions/export-jianying")
+    assert r_exp.status_code == 200
+    r_dl = client.get("/api/actions/export-jianying/download")
+    assert r_dl.status_code == 200
+    assert "application/zip" in r_dl.headers.get("content-type", "")
+    assert "attachment;" in r_dl.headers.get("content-disposition", "")
+    with zipfile.ZipFile(io.BytesIO(r_dl.content)) as zf:
+        names = zf.namelist()
+        draft_entries = [n for n in names if n.endswith("draft_content.json")]
+        assert len(draft_entries) == 1
+        draft_folder = draft_entries[0].rsplit("/", 1)[0]
+        preview_entries = [n for n in names if n.endswith("preview.mp4")]
+        assert preview_entries == [f"{draft_folder}/preview.mp4"]
+        assert zf.read(preview_entries[0]) == (proj_dir / "output" / "preview.mp4").read_bytes()
+
+    html = client.get("/").text
+    assert 'id="tab-avatar"' in html
+    assert 'id="btnDriveAvatarStudio"' in html
+    assert 'id="framePosSelect"' in html
+    assert 'id="frameScaleInput"' in html
+    assert 'id="toastHost"' in html
+    assert "exportJianyingWithSaveDialog" in html
+    assert "showSaveFilePicker" in html
+
+
+def test_studio_undo_and_i2v_entrypoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC-8/AC-9: 终态按钮恢复标记、单步撤销接口与动态短片补生成入口契约。"""
+    monkeypatch.setattr("singsing.studio.server.generate_i2v_clips", lambda *_a, **_kw: {
+        "generated": ["shot_01"], "skipped": [], "fallback_static": [], "backend": "stub",
+    })
+    proj_dir = _make_studio_project(tmp_path)
+    app = create_app(proj_dir, run_sync_for_tests=True)
+    client = TestClient(app)
+
+    html = client.get("/").text
+    assert "btn.dataset.busyDisabled" in html
+    assert "delete btn.dataset.busyDisabled" in html
+    assert 'id="btnUndoChat"' in html
+    assert 'id="btnUndoFinal"' in html
+    assert 'id="btnGenI2vGallery"' in html
+    assert "undoAgentStep" in html and "generateI2vClips" in html
+    assert "/api/agent/undo" in html
+
+    r_undo = client.post("/api/agent/undo")
+    assert r_undo.status_code == 400
+    assert r_undo.json()["error_code"] == "ERR_AGENT_UNDO_UNAVAILABLE"
+
+    # 勾选动态短片后经既有 gen-i2v 接口补生成 / 强制重新生成
+    shot_ids = [s["id"] for s in client.get("/api/agent/state").json()["project"]["shots"]]
+    for shot_id in shot_ids:
+        assert client.patch(f"/api/shots/{shot_id}", json={"visual_mode": "i2v_clip"}).status_code == 200
+    r_i2v = client.post("/api/actions/gen-i2v", json={"shot_ids": shot_ids, "force": False})
+    assert r_i2v.status_code == 200
+    r_regen = client.post("/api/actions/gen-i2v", json={"shot_ids": shot_ids, "force": True})
+    assert r_regen.status_code == 200
+
+
+

@@ -8,6 +8,7 @@
 | T4 | `[待补齐]` 编写离线单测覆盖 `AC-1` 音频元数据零劣化与 `AC-5` 损坏素材/无人脸 `<= 5s` 中文错误分支（`ERR_MEDIA_UNREADABLE` / `ERR_NO_FACE_DETECTED`） | AC-1, AC-5 | T1 | 2h | `uv run --extra dev pytest -m "not gpu"` |
 | T5 | `[待补齐]` 新增 `@pytest.mark.gpu` 验收脚本校验 `AC-2`（总帧数误差 = 0）与 `AC-4`（30s 稳像 `<= 15s`、峰值显存 `<= 7.2 GB`） | AC-2, AC-4 | T3 | 3h | `uv run --extra dev pytest -m gpu`（需 `singsing-ml` 与 RTX 4060） |
 | T6 | `[已收敛]` 联动工作台实现 `virtual_module_enabled=false` 时虚拟驱动拦截（`ERR_VIRTUAL_MODULE_DISABLED`）与 `assets/avatars/` 人物资产枚举 | AC-6 | T2 | 1h | `uv run --no-sync pytest tests/test_studio_v3_upgrade.py`（已通过） |
+| T7 | `[已收敛]` 专项调优 `liveportrait_worker.py` 与 `liveportrait.py`：新增紧裁切驱动帧自适应扩边防漏检、表情生动幅度/眨眼幅度四项精细控制及左右同屏同步对比预览输出 | AC-7 | T3, T6 | 2h | `uv run --no-sync pytest tests/test_level2_audio.py tests/test_studio_v3_upgrade.py` + 实机 122/122 帧 100% 检出率核验通过 |
 
 ## 拓扑顺序与可并行组
 - 核心代码：`T1 → T2 → T3`（均已完成主体开发）

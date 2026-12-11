@@ -22,7 +22,17 @@ from pathlib import Path
 from typing import Literal
 
 AspectRatioLiteral = Literal["9:16", "16:9", "3:4", "4:3"]
-FramePositionLiteral = Literal["stage_center", "bottom_left", "bottom_right", "bottom_center", "center_focus", "hidden"]
+LayoutModeLiteral = Literal["corner_pip", "split_stage"]
+FramePositionLiteral = Literal[
+    "stage_center",
+    "bottom_left",
+    "bottom_right",
+    "bottom_center",
+    "top_left",
+    "top_right",
+    "center_focus",
+    "hidden",
+]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_DIR = REPO_ROOT / "assets"
@@ -121,6 +131,13 @@ class CanvasPreset:
     lyric_margin_r: int
     lyric_font_size: int
     top_capsule_y: int
+    story_canvas_height: int | None = None
+    layout_mode: str = "classic"
+
+    @property
+    def active_story_height(self) -> int:
+        """故事画面主体实际渲染高度（上下分屏模式下为上方 65%，其余模式为全画布高度）。"""
+        return self.story_canvas_height if self.story_canvas_height is not None else self.height
 
     def get_frame_slot(self, position: str) -> FrameSlotPreset | None:
         if position in ("hidden", "stage_center"):
@@ -247,7 +264,252 @@ CANVAS_PRESETS: dict[AspectRatioLiteral, CanvasPreset] = {
 }
 
 
-def get_canvas_preset(aspect_ratio: AspectRatioLiteral) -> CanvasPreset:
+# 方案 A（默认）：角落精致画中画（占画宽 <= 28%，彻底避让画面中央 40%×40% 核心故事区与底部歌词带）
+CORNER_PIP_PRESETS: dict[AspectRatioLiteral, CanvasPreset] = {
+    "9:16": CanvasPreset(
+        aspect_ratio="9:16",
+        width=1080,
+        height=1920,
+        polaroid=PolaroidLayout(
+            card_x=28,
+            card_y=1352,
+            card_w=288,
+            card_h=332,
+            pad_x=16,
+            pad_top=16,
+            pad_bottom=60,
+            shadow_offset=16,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=28, card_y=1352, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=688, card_y=1352, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=396, card_y=1352, scale=1.0),
+            "top_left": FrameSlotPreset(card_x=28, card_y=218, scale=1.0),
+            "top_right": FrameSlotPreset(card_x=688, card_y=218, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=384, card_y=1348, scale=1.05),
+        },
+        lyric_margin_v=168,
+        lyric_margin_l=72,
+        lyric_margin_r=96,
+        lyric_font_size=46,
+        top_capsule_y=136,
+        layout_mode="corner_pip",
+    ),
+    "16:9": CanvasPreset(
+        aspect_ratio="16:9",
+        width=1920,
+        height=1080,
+        polaroid=PolaroidLayout(
+            card_x=36,
+            card_y=758,
+            card_w=264,
+            card_h=308,
+            pad_x=14,
+            pad_top=14,
+            pad_bottom=58,
+            shadow_offset=14,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=36, card_y=758, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=1544, card_y=758, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=828, card_y=758, scale=1.0),
+            "top_left": FrameSlotPreset(card_x=36, card_y=14, scale=1.0),
+            "top_right": FrameSlotPreset(card_x=1544, card_y=14, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=820, card_y=758, scale=1.04),
+        },
+        lyric_margin_v=52,
+        lyric_margin_l=120,
+        lyric_margin_r=120,
+        lyric_font_size=46,
+        top_capsule_y=56,
+        layout_mode="corner_pip",
+    ),
+    "3:4": CanvasPreset(
+        aspect_ratio="3:4",
+        width=1080,
+        height=1440,
+        polaroid=PolaroidLayout(
+            card_x=28,
+            card_y=1014,
+            card_w=276,
+            card_h=318,
+            pad_x=14,
+            pad_top=14,
+            pad_bottom=56,
+            shadow_offset=14,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=28, card_y=1014, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=704, card_y=1014, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=402, card_y=1014, scale=1.0),
+            "top_left": FrameSlotPreset(card_x=28, card_y=104, scale=1.0),
+            "top_right": FrameSlotPreset(card_x=704, card_y=104, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=394, card_y=1012, scale=1.04),
+        },
+        lyric_margin_v=68,
+        lyric_margin_l=72,
+        lyric_margin_r=88,
+        lyric_font_size=44,
+        top_capsule_y=84,
+        layout_mode="corner_pip",
+    ),
+    "4:3": CanvasPreset(
+        aspect_ratio="4:3",
+        width=1440,
+        height=1080,
+        polaroid=PolaroidLayout(
+            card_x=32,
+            card_y=758,
+            card_w=264,
+            card_h=308,
+            pad_x=14,
+            pad_top=14,
+            pad_bottom=58,
+            shadow_offset=14,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=32, card_y=758, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=1072, card_y=758, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=588, card_y=758, scale=1.0),
+            "top_left": FrameSlotPreset(card_x=32, card_y=14, scale=1.0),
+            "top_right": FrameSlotPreset(card_x=1072, card_y=14, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=582, card_y=758, scale=1.04),
+        },
+        lyric_margin_v=50,
+        lyric_margin_l=96,
+        lyric_margin_r=96,
+        lyric_font_size=45,
+        top_capsule_y=52,
+        layout_mode="corner_pip",
+    ),
+}
+
+# 方案 B：上下分屏零遮挡（上方 65% 纯净故事动画/插画 + 下方 35% 暖纸歌手相框与歌词专属舞台）
+SPLIT_STAGE_PRESETS: dict[AspectRatioLiteral, CanvasPreset] = {
+    "9:16": CanvasPreset(
+        aspect_ratio="9:16",
+        width=1080,
+        height=1920,
+        polaroid=PolaroidLayout(
+            card_x=64,
+            card_y=1284,
+            card_w=340,
+            card_h=388,
+            pad_x=18,
+            pad_top=18,
+            pad_bottom=66,
+            shadow_offset=16,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=64, card_y=1284, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=600, card_y=1284, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=340, card_y=1284, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=330, card_y=1278, scale=1.04),
+        },
+        lyric_margin_v=140,
+        lyric_margin_l=76,
+        lyric_margin_r=88,
+        lyric_font_size=46,
+        top_capsule_y=112,
+        story_canvas_height=1248,
+        layout_mode="split_stage",
+    ),
+    "16:9": CanvasPreset(
+        aspect_ratio="16:9",
+        width=1920,
+        height=1080,
+        polaroid=PolaroidLayout(
+            card_x=96,
+            card_y=732,
+            card_w=264,
+            card_h=308,
+            pad_x=14,
+            pad_top=14,
+            pad_bottom=58,
+            shadow_offset=14,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=96, card_y=732, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=1480, card_y=732, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=800, card_y=732, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=792, card_y=728, scale=1.04),
+        },
+        lyric_margin_v=48,
+        lyric_margin_l=420,
+        lyric_margin_r=120,
+        lyric_font_size=46,
+        top_capsule_y=48,
+        story_canvas_height=702,
+        layout_mode="split_stage",
+    ),
+    "3:4": CanvasPreset(
+        aspect_ratio="3:4",
+        width=1080,
+        height=1440,
+        polaroid=PolaroidLayout(
+            card_x=56,
+            card_y=964,
+            card_w=276,
+            card_h=318,
+            pad_x=14,
+            pad_top=14,
+            pad_bottom=56,
+            shadow_offset=14,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=56, card_y=964, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=668, card_y=964, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=378, card_y=964, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=370, card_y=960, scale=1.04),
+        },
+        lyric_margin_v=76,
+        lyric_margin_l=76,
+        lyric_margin_r=76,
+        lyric_font_size=44,
+        top_capsule_y=72,
+        story_canvas_height=936,
+        layout_mode="split_stage",
+    ),
+    "4:3": CanvasPreset(
+        aspect_ratio="4:3",
+        width=1440,
+        height=1080,
+        polaroid=PolaroidLayout(
+            card_x=72,
+            card_y=732,
+            card_w=264,
+            card_h=308,
+            pad_x=14,
+            pad_top=14,
+            pad_bottom=58,
+            shadow_offset=14,
+        ),
+        frame_slots={
+            "bottom_left": FrameSlotPreset(card_x=72, card_y=732, scale=1.0),
+            "bottom_right": FrameSlotPreset(card_x=1024, card_y=732, scale=1.0),
+            "bottom_center": FrameSlotPreset(card_x=564, card_y=732, scale=1.0),
+            "center_focus": FrameSlotPreset(card_x=558, card_y=728, scale=1.04),
+        },
+        lyric_margin_v=48,
+        lyric_margin_l=380,
+        lyric_margin_r=96,
+        lyric_font_size=45,
+        top_capsule_y=48,
+        story_canvas_height=702,
+        layout_mode="split_stage",
+    ),
+}
+
+
+def get_canvas_preset(
+    aspect_ratio: AspectRatioLiteral,
+    *,
+    layout_mode: LayoutModeLiteral | Literal["classic"] | None = None,
+) -> CanvasPreset:
     if aspect_ratio not in CANVAS_PRESETS:
         raise ValueError(f"不支持的画幅预设: {aspect_ratio}，可选: {list(CANVAS_PRESETS)}")
+    if layout_mode == "corner_pip":
+        return CORNER_PIP_PRESETS[aspect_ratio]
+    if layout_mode == "split_stage":
+        return SPLIT_STAGE_PRESETS[aspect_ratio]
     return CANVAS_PRESETS[aspect_ratio]

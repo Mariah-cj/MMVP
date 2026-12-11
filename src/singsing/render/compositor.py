@@ -339,7 +339,7 @@ def _build_ken_burns_filter(
     fps: int,
     zoom_delta: float = 0.04,
 ) -> str:
-    w, h = preset.width, preset.height
+    w, h = preset.width, preset.active_story_height
     up_w, up_h = int(w * 1.5), int(h * 1.5)
     frames = max(1, int(round(duration * fps)))
     prog = f"on/{max(1, frames - 1)}"
@@ -381,18 +381,53 @@ def _build_ken_burns_filter(
     )
 
 
+def _probe_video_duration_safe(video_path: Path) -> float | None:
+    """使用 ffprobe 轻量读取动态短片实际时长，用于平滑变速铺满整个分镜区间。"""
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            val = float(res.stdout.strip())
+            if val > 0.05:
+                return val
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _build_video_shot_filter(
     input_idx: int,
     out_label: str,
     duration: float,
     preset: CanvasPreset,
     fps: int,
+    src_duration: float | None = None,
 ) -> str:
-    w, h = preset.width, preset.height
+    w, h = preset.width, preset.active_story_height
+    pts_expr = "PTS-STARTPTS"
+    if src_duration is not None and src_duration > 0.1 and src_duration < duration:
+        # 温和拉长播放速度以完整覆盖分镜，避免动态短片提前静止或截断
+        factor = min(1.85, (duration + 0.08) / src_duration)
+        pts_expr = f"{factor:.4f}*(PTS-STARTPTS)"
     return (
         f"[{input_idx}:v]"
         f"scale={w}:{h}:force_original_aspect_ratio=increase,"
-        f"crop={w}:{h},fps={fps},setsar=1,"
+        f"crop={w}:{h},setsar=1,"
+        f"setpts={pts_expr},fps={fps},"
+        f"tpad=stop_mode=clone:stop_duration=2.0,"
         f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,format=rgba"
         f"[{out_label}]"
     )
@@ -410,17 +445,26 @@ def _resolve_shot_media(project_dir: Path, shot: Shot) -> tuple[Path, bool]:
     raise FileNotFoundError(f"分镜 {shot.id} 缺少可用的图片或视频文件（image_path={shot.image_path}）")
 
 
-def _group_visible_frame_segments(shots: list[Shot]) -> list[tuple[FramePosition, float, float]]:
-    """合并连续相同拍立得槽位的分镜区间，并过滤掉 HIDDEN 空镜与无框 STAGE_CENTER 段。"""
+def _group_visible_frame_segments(
+    shots: list[Shot],
+    position_override: str = "auto",
+) -> list[tuple[FramePosition, float, float]]:
+    """合并连续相同拍立得槽位的分镜区间，支持工作台全局位置覆盖并过滤 HIDDEN / STAGE_CENTER。"""
+    if position_override == "hidden":
+        return []
+    forced_pos = FramePosition(position_override) if position_override != "auto" else None
     segments: list[tuple[FramePosition, float, float]] = []
     for shot in shots:
-        if shot.frame_position in (FramePosition.HIDDEN, FramePosition.STAGE_CENTER):
+        if shot.frame_position == FramePosition.STAGE_CENTER:
             continue
-        if segments and segments[-1][0] == shot.frame_position and abs(segments[-1][2] - shot.start) < 0.05:
+        eff_pos = forced_pos if forced_pos is not None else shot.frame_position
+        if eff_pos in (FramePosition.HIDDEN, FramePosition.STAGE_CENTER):
+            continue
+        if segments and segments[-1][0] == eff_pos and abs(segments[-1][2] - shot.start) < 0.05:
             pos, s0, _ = segments[-1]
             segments[-1] = (pos, s0, shot.end)
         else:
-            segments.append((shot.frame_position, shot.start, shot.end))
+            segments.append((eff_pos, shot.start, shot.end))
     return segments
 
 
@@ -478,7 +522,8 @@ def _build_background_layer(
         seg_dur = shot.duration + (edge_cf[idx + 1] if idx < n_shots - 1 else 0.0)
         inputs.extend(["-i", str(media_path)])
         if is_video:
-            filters.append(_build_video_shot_filter(idx, f"shot_{idx}", seg_dur, preset, project.fps))
+            src_dur = _probe_video_duration_safe(media_path)
+            filters.append(_build_video_shot_filter(idx, f"shot_{idx}", seg_dur, preset, project.fps, src_duration=src_dur))
         else:
             filters.append(
                 _build_ken_burns_filter(
@@ -507,6 +552,17 @@ def _build_background_layer(
             else:
                 filters.append(f"[{story_label}][shot_{idx}]concat=n=2:v=1:a=0[{next_label}]")
             story_label = next_label
+
+    # 上下分屏零遮挡模式：将上方 65% 纯净故事画面铺在暖米画纸全画布顶端，下方 35% 留给歌手相框与歌词舞台
+    if preset.story_canvas_height is not None and preset.story_canvas_height < preset.height:
+        filters.append(
+            f"color=c=0xF5EFE4:s={preset.width}x{preset.height}"
+            f":r={project.fps}:d={project.duration:.3f},format=rgba[split_paper_base]"
+        )
+        filters.append(
+            f"[split_paper_base][{story_label}]overlay=0:0:shortest=1[split_composed]"
+        )
+        story_label = "split_composed"
 
     next_in = n_shots
     dust_idx: int | None = None
@@ -731,10 +787,11 @@ def _build_singer_frame_layer(
             seg_dur = max(0.05, s1 - s0)
             fade_d = min(style.frame_fade_sec, seg_dur * 0.35)
 
+            eff_scale = max(0.55, min(1.45, slot.scale * style.frame_scale))
             ops: list[str] = ["format=rgba"]
-            if abs(slot.scale - 1.0) > 0.005:
-                tw = max(16, int(round(layer_spec.layer_w * slot.scale)) & ~1)
-                th = max(16, int(round(layer_spec.layer_h * slot.scale)) & ~1)
+            if abs(eff_scale - 1.0) > 0.005:
+                tw = max(16, int(round(layer_spec.layer_w * eff_scale)) & ~1)
+                th = max(16, int(round(layer_spec.layer_h * eff_scale)) & ~1)
                 ops.append(f"scale={tw}:{th}:flags=lanczos")
 
             skip_first_fade_in = has_cont_trans and i == 0
@@ -746,8 +803,13 @@ def _build_singer_frame_layer(
             ready_lbl = f"sc_ready_{i}"
             filters.append(f"[{branch}]{','.join(ops)}[{ready_lbl}]")
 
-            ox = int(round(slot.card_x - layer_spec.card_x0 * slot.scale))
-            oy = int(round(slot.card_y - layer_spec.card_y0 * slot.scale))
+            card_w_scaled = preset.polaroid.card_w * eff_scale
+            card_h_scaled = preset.polaroid.card_h * eff_scale
+            min_y = preset.story_canvas_height if preset.story_canvas_height is not None else 0
+            target_card_x = max(0.0, min(preset.width - card_w_scaled, slot.card_x + style.frame_offset_x))
+            target_card_y = max(float(min_y), min(preset.height - card_h_scaled, slot.card_y + style.frame_offset_y))
+            ox = int(round(target_card_x - layer_spec.card_x0 * eff_scale))
+            oy = int(round(target_card_y - layer_spec.card_y0 * eff_scale))
             if style.frame_float_px > 0.01:
                 y_expr = f"'{oy}+{style.frame_float_px:.2f}*sin(t*1.15)'"
             else:
@@ -770,13 +832,13 @@ def render_singer_card_composite_mov(
     out_mov: Path | str,
 ) -> tuple[Path, PolaroidLayerSpec] | None:
     """导出包含同步歌手、手绘拍立得纸框与缓慢旋转黑胶的透明 `.mov` 复合素材（供剪映整轨拖拽）。"""
-    preset = get_canvas_preset(project.aspect_ratio)
+    preset = get_canvas_preset(project.aspect_ratio, layout_mode=project.style.layout_mode)
     style = project.style
     proj_dir = Path(project_dir).resolve()
     project.apply_orchestration_to_shots()
     singer_file = resolve_active_singer_video(proj_dir, project, strict=False)
 
-    visible_segments = _group_visible_frame_segments(project.shots)
+    visible_segments = _group_visible_frame_segments(project.shots, style.frame_position_override)
     if not visible_segments:
         return None
 
@@ -873,7 +935,7 @@ def render_project(
         raise ValueError("project.json 中没有任何分镜（shots 为空），无法渲染。")
     project.apply_orchestration_to_shots()
 
-    preset = get_canvas_preset(project.aspect_ratio)
+    preset = get_canvas_preset(project.aspect_ratio, layout_mode=project.style.layout_mode)
     style = project.style
     cache_dir = proj_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -897,7 +959,7 @@ def render_project(
     )
 
     stage_segments = _group_stage_segments(project.shots) if (singer_file is not None) else []
-    visible_segments = _group_visible_frame_segments(project.shots) if style.show_polaroid else []
+    visible_segments = _group_visible_frame_segments(project.shots, style.frame_position_override) if style.show_polaroid else []
 
     stage_mask_path: Path | None = None
     if stage_segments:

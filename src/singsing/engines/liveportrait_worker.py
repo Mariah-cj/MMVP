@@ -208,10 +208,11 @@ def main() -> None:
         raise RuntimeError(f"FasterLivePortrait prepare_source 失败: {avatar_path}")
     pipe.model_dict["face_analysis"] = orig_fa
 
-    # 包装内部 _run：记录实时头部姿态 + 应用内层姿态阻尼与口型增益
+    # 包装内部 _run：记录实时头部姿态 + 应用表情生动增益、内层姿态阻尼与口型增益
     orig_inner_run = pipe._run
-    inner_pose_scale = float(cfg_data.get("inner_pose_scale", 0.18))
-    lip_boost = float(cfg_data.get("lip_boost", 2.00))
+    inner_pose_scale = float(cfg_data.get("inner_pose_scale", 0.34))
+    lip_boost = float(cfg_data.get("lip_boost", 2.15))
+    exp_scale = float(cfg_data.get("expression_scale", 1.25))
     latest_pose = {"pitch": 0.0, "yaw": 0.0, "roll": 0.0}
 
     def _wrapped_inner_run(
@@ -228,7 +229,12 @@ def main() -> None:
         )
         x_d_i_mod = dict(x_d_i_info)
         x_d_i_mod["t"] = x_d_i_info["t"] * inner_pose_scale
-        lip_mod = np.clip(input_lip_ratio * lip_boost, 0.0, 0.95).astype(np.float32)
+        if "exp" in x_d_i_mod and abs(exp_scale - 1.0) > 0.01:
+            if x_d_0_info is not None and "exp" in x_d_0_info:
+                x_d_i_mod["exp"] = x_d_0_info["exp"] + (x_d_i_info["exp"] - x_d_0_info["exp"]) * exp_scale
+            else:
+                x_d_i_mod["exp"] = x_d_i_info["exp"] * exp_scale
+        lip_mod = np.clip(input_lip_ratio * lip_boost, 0.0, 0.98).astype(np.float32)
         return orig_inner_run(
             src_info, x_d_i_mod, x_d_0_info, R_mod, R_d_0, realtime, input_eye_ratio, lip_mod, I_p_pstbk, **kwargs
         )
@@ -306,30 +312,55 @@ def main() -> None:
 
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     w_out = cv2.VideoWriter(str(out_raw), fourcc, fps, (output_size, output_size))
-    w_sbs = cv2.VideoWriter(str(out_sbs), fourcc, fps, (output_size * 2, output_size)) if out_sbs else None
+    out_sbs_raw = out_sbs.with_name(out_sbs.stem + "_raw.mp4") if out_sbs else None
+    w_sbs = cv2.VideoWriter(str(out_sbs_raw), fourcc, fps, (output_size * 2, output_size)) if out_sbs_raw else None
+
+    def _pad_driving_frame(frame_bgr: np.ndarray) -> np.ndarray:
+        fh, fw = frame_bgr.shape[:2]
+        pad_px = max(64, int(round(max(fh, fw) * 0.40)))
+        return cv2.copyMakeBorder(frame_bgr, pad_px, pad_px, pad_px, pad_px, borderType=cv2.BORDER_REPLICATE)
 
     last_out = cv2.resize(raw_img, (output_size, output_size), interpolation=cv2.INTER_AREA)
     last_dri = last_out.copy()
     t0 = time.time()
     idx = 0
     missed = 0
+    has_first_detected = False
+    prefer_padded_driving = False
 
     while True:
         ret, frame = cap.read()
         if not ret:
             break
+        first_flag = not has_first_detected
+        cur_in = _pad_driving_frame(frame) if prefer_padded_driving else frame
         dri_crop, _out_crop, out_org, _ = pipe.run(
-            frame, pipe.src_imgs[0], pipe.src_infos[0], first_frame=(idx == 0)
+            cur_in, pipe.src_imgs[0], pipe.src_infos[0], first_frame=first_flag
         )
+        # 紧裁切方画幅自拍（如 512x512）容易触发 RetinaFace 漏检，自动扩边 40% 重试并记忆该策略
+        if out_org is None and not prefer_padded_driving:
+            padded_frame = _pad_driving_frame(frame)
+            dri_crop, _out_crop, out_org, _ = pipe.run(
+                padded_frame, pipe.src_imgs[0], pipe.src_infos[0], first_frame=first_flag
+            )
+            if out_org is not None:
+                prefer_padded_driving = True
+                print("[LivePortrait] 已自动启用紧裁切驱动帧扩边检测兜底，显著提升人脸检出率。", flush=True)
+
         if out_org is None:
             missed += 1
             out_frame = last_out
             dri_vis = cv2.resize(frame, (output_size, output_size))
         else:
+            has_first_detected = True
             out_bgr = cv2.cvtColor(out_org, cv2.COLOR_RGB2BGR)
             out_frame = _post_process(out_bgr, idx / fps)
             last_out = out_frame
-            dri_vis = cv2.resize(cv2.cvtColor(dri_crop, cv2.COLOR_RGB2BGR), (output_size, output_size))
+            dri_vis = (
+                cv2.resize(frame, (output_size, output_size), interpolation=cv2.INTER_AREA)
+                if prefer_padded_driving
+                else cv2.resize(cv2.cvtColor(dri_crop, cv2.COLOR_RGB2BGR), (output_size, output_size))
+            )
             last_dri = dri_vis
 
         w_out.write(out_frame)
@@ -389,6 +420,41 @@ def main() -> None:
     ]
     subprocess.run(ff_cmd, check=True)
     out_raw.unlink(missing_ok=True)
+    if out_sbs is not None and out_sbs_raw is not None and out_sbs_raw.exists():
+        ff_sbs = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(out_sbs_raw),
+            "-i",
+            str(audio_source),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0?",
+            "-frames:v",
+            str(idx),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            str(out_sbs),
+        ]
+        subprocess.run(ff_sbs, check=True)
+        out_sbs_raw.unlink(missing_ok=True)
     if src_for_pipe != avatar_path:
         src_for_pipe.unlink(missing_ok=True)
 

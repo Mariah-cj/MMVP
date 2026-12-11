@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Callable
 
+import numpy as np
+from PIL import Image
 from rich.console import Console
 
 from singsing.config import REPO_ROOT
@@ -21,7 +25,30 @@ from singsing.config import REPO_ROOT
 console = Console()
 
 DEFAULT_FL_ROOT = REPO_ROOT / ".ml" / "FasterLivePortrait"
-DEFAULT_CONDA_ML_PYTHON = Path(r"C:\Users\MCJ\miniconda3\envs\singsing-ml\python.exe")
+
+
+def _default_conda_ml_python() -> Path:
+    """自动探测 Conda `singsing-ml` 解释器，避免在仓库中硬编码私人绝对路径（C-6）。"""
+    env_name = "singsing-ml"
+    conda_exe = os.environ.get("CONDA_EXE", "").strip()
+    if conda_exe:
+        cand = Path(conda_exe).resolve().parent.parent / "envs" / env_name / "python.exe"
+        if cand.exists():
+            return cand
+    conda_prefix = os.environ.get("CONDA_PREFIX", "").strip()
+    if conda_prefix:
+        cand = Path(conda_prefix).resolve().parent.parent / "envs" / env_name / "python.exe"
+        if cand.exists():
+            return cand
+    home = Path(os.environ.get("USERPROFILE", str(Path.home())))
+    for base in (home / "miniconda3", home / "anaconda3", Path("C:/ProgramData/miniconda3"), Path("C:/ProgramData/anaconda3")):
+        cand = base / "envs" / env_name / "python.exe"
+        if cand.exists():
+            return cand
+    return home / "miniconda3" / "envs" / env_name / "python.exe"
+
+
+DEFAULT_CONDA_ML_PYTHON = _default_conda_ml_python()
 DEFAULT_AVATAR_PATH = REPO_ROOT / "assets" / "avatars" / "ggbond_classic_early.png"
 WORKER_SCRIPT = Path(__file__).resolve().with_name("liveportrait_worker.py")
 
@@ -29,6 +56,142 @@ WORKER_SCRIPT = Path(__file__).resolve().with_name("liveportrait_worker.py")
 def get_default_avatar_path() -> Path:
     """返回系统唯一内置的早期猪猪侠定稿头像路径。"""
     return DEFAULT_AVATAR_PATH
+
+
+def resolve_project_avatar_path(
+    project_dir: Path | str,
+    selected_avatar_path: str | None = None,
+    singer_avatar_image: str | None = None,
+) -> Path:
+    """统一按优先级解析虚拟歌手立绘路径：选定角色库立绘 > 工程内 avatar_image > 内置默认头像。"""
+    proj_dir = Path(project_dir).resolve()
+    avatars_dir = (REPO_ROOT / "assets" / "avatars").resolve()
+
+    def _try_candidate(raw: str | None) -> Path | None:
+        if not raw or not str(raw).strip():
+            return None
+        clean = str(raw).strip()
+        # 1) 直接在公共角色库查找文件名（防止路径穿越）
+        if "/" not in clean and "\\" not in clean:
+            cand_lib = (avatars_dir / clean).resolve()
+            if cand_lib.parent == avatars_dir and cand_lib.exists():
+                return cand_lib
+        # 2) 工程相对路径
+        cand_proj = (proj_dir / clean).resolve()
+        try:
+            cand_proj.relative_to(proj_dir)
+            if cand_proj.exists():
+                return cand_proj
+        except ValueError:
+            pass
+        # 3) 仓库相对路径（如 assets/avatars/xxx.png）
+        cand_repo = (REPO_ROOT / clean).resolve()
+        try:
+            cand_repo.relative_to(REPO_ROOT.resolve())
+            if cand_repo.exists():
+                return cand_repo
+        except ValueError:
+            pass
+        return None
+
+    for candidate in (selected_avatar_path, singer_avatar_image):
+        found = _try_candidate(candidate)
+        if found is not None:
+            return found
+    return get_default_avatar_path().resolve()
+
+
+def prepare_avatar_portrait_square(
+    avatar_image: Path | str,
+    out_image: Path | str,
+    *,
+    target_size: int = 768,
+) -> Path:
+    """对宽幅或全身立绘自动裁切居中 1:1 头像半身框，确保卡通五点关键点准确落在面部。
+
+    - 若原图本身已接近 1:1 且主体饱满（如内置猪猪侠定稿头像），直接返回原图路径零改动；
+    - 若原图为 16:9 宽幅或全身像（含大面积纯色留白），自动定位前景包围盒并聚焦头肩区域生成 1:1 RGB 图。
+    """
+    src_p = Path(avatar_image).resolve()
+    out_p = Path(out_image).resolve()
+    with Image.open(src_p) as im:
+        w, h = im.size
+        rgba = im.convert("RGBA")
+        arr = np.asarray(rgba, dtype=np.uint8)
+
+    alpha = arr[:, :, 3]
+    has_transparency = bool(np.any(alpha < 240))
+    if has_transparency:
+        fg_mask = alpha > 24
+        bg_rgb = np.array([247, 243, 234], dtype=np.uint8)
+    else:
+        corners = np.stack(
+            [arr[0, 0, :3], arr[0, w - 1, :3], arr[h - 1, 0, :3], arr[h - 1, w - 1, :3]],
+            axis=0,
+        ).astype(np.float32)
+        bg_rgb_f = np.median(corners, axis=0)
+        bg_rgb = np.clip(np.round(bg_rgb_f), 0, 255).astype(np.uint8)
+        diff = np.abs(arr[:, :, :3].astype(np.float32) - bg_rgb_f).max(axis=2)
+        fg_mask = diff > 18.0
+
+    ys, xs = np.where(fg_mask)
+    if len(xs) < 64 or len(ys) < 64:
+        return src_p
+
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    fg_w = max(1, x1 - x0 + 1)
+    fg_h = max(1, y1 - y0 + 1)
+
+    aspect_diff = abs((w / max(1.0, float(h))) - 1.0)
+    needs_crop = (
+        aspect_diff > 0.12
+        or (fg_w / max(1.0, float(w))) < 0.62
+        or (fg_h / max(1.0, float(fg_w))) > 1.25
+    )
+    if not needs_crop:
+        return src_p
+
+    # 全身立绘聚焦上半身（头帽 + 脸 + 双肩），让五点关键点自然落在眼鼻嘴中央
+    is_full_body = fg_h > fg_w * 1.15
+    focus_h = int(round(min(fg_h, max(fg_w * 0.96, fg_h * 0.60)))) if is_full_body else fg_h
+    cx = (x0 + x1) / 2.0
+    cy = y0 + focus_h * (0.48 if is_full_body else 0.50)
+    side = int(round(max(fg_w, focus_h) * (1.16 if is_full_body else 1.20)))
+    side = max(128, side)
+
+    # 先将透明区域铺上柔和背景色
+    rgb_canvas = np.empty((h, w, 3), dtype=np.uint8)
+    rgb_canvas[:, :] = bg_rgb
+    a_norm = (alpha.astype(np.float32) / 255.0)[:, :, None]
+    rgb_canvas = np.clip(
+        arr[:, :, :3].astype(np.float32) * a_norm + rgb_canvas.astype(np.float32) * (1.0 - a_norm),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    left = int(round(cx - side / 2.0))
+    top = int(round(cy - side / 2.0))
+    square = np.empty((side, side, 3), dtype=np.uint8)
+    square[:, :] = bg_rgb
+
+    src_x0 = max(0, left)
+    src_y0 = max(0, top)
+    src_x1 = min(w, left + side)
+    src_y1 = min(h, top + side)
+    if src_x1 > src_x0 and src_y1 > src_y0:
+        dst_x0 = src_x0 - left
+        dst_y0 = src_y0 - top
+        square[dst_y0 : dst_y0 + (src_y1 - src_y0), dst_x0 : dst_x0 + (src_x1 - src_x0)] = rgb_canvas[
+            src_y0:src_y1, src_x0:src_x1
+        ]
+
+    out_im = Image.fromarray(square, mode="RGB")
+    if target_size > 0 and side != target_size:
+        out_im = out_im.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_im.save(out_p, format="PNG")
+    return out_p
 
 
 class AvatarDrivePreset(str, Enum):
@@ -65,18 +228,19 @@ class LivePortraitOptions:
     size: int = 512
     src_scale: float = 2.12
     src_vy_ratio: float = 0.01
-    driving_multiplier: float = 1.28
+    driving_multiplier: float = 1.40
     flag_relative_motion: bool = False
     flag_normalize_lip: bool = False
     flag_eye_retargeting: bool = True
     flag_lip_retargeting: bool = True
-    eye_retarget_scale: float = 0.45
-    lip_boost: float = 2.00
-    inner_pose_scale: float = 0.18
+    eye_retarget_scale: float = 0.85
+    lip_boost: float = 2.15
+    expression_scale: float = 1.25
+    inner_pose_scale: float = 0.34
     enable_coupled_rig: bool = True
-    rig_roll_scale: float = 0.46
-    rig_yaw_px: float = 1.10
-    rig_pitch_px: float = 0.70
+    rig_roll_scale: float = 0.52
+    rig_yaw_px: float = 1.35
+    rig_pitch_px: float = 0.90
     ear_bounce_scale: float = 0.55
     breath_amp: float = 0.011
     pad_top_ratio: float = 0.21
@@ -91,10 +255,11 @@ class LivePortraitOptions:
                 size=size,
                 src_scale=2.12,
                 src_vy_ratio=0.01,
-                driving_multiplier=1.28,
-                eye_retarget_scale=0.45,
-                lip_boost=2.00,
-                inner_pose_scale=0.18,
+                driving_multiplier=1.40,
+                eye_retarget_scale=0.85,
+                lip_boost=2.15,
+                expression_scale=1.25,
+                inner_pose_scale=0.34,
                 enable_coupled_rig=True,
                 ear_bounce_scale=0.55,
                 fallback_pt5_norm=DEFAULT_CARTOON_PT5,
@@ -136,11 +301,17 @@ class LivePortraitOptions:
         *,
         lip_amplitude: float = 1.0,
         head_motion_amplitude: float = 1.0,
+        expression_amplitude: float = 1.0,
+        eye_blink_amplitude: float = 1.0,
     ) -> "LivePortraitOptions":
-        """按创作者滑块倍率同步缩放口型开合与头帽摆动幅度，契合不同歌曲节奏与风格。"""
+        """按创作者四项滑块倍率同步缩放口型、表情生动度、眨眼与头帽摆动幅度。"""
         lip_amp = max(0.3, min(2.0, float(lip_amplitude)))
         head_amp = max(0.0, min(2.0, float(head_motion_amplitude)))
+        exp_amp = max(0.3, min(2.0, float(expression_amplitude)))
+        eye_amp = max(0.0, min(2.0, float(eye_blink_amplitude)))
         self.lip_boost = round(self.lip_boost * lip_amp, 3)
+        self.expression_scale = round(self.expression_scale * exp_amp, 3)
+        self.eye_retarget_scale = round(self.eye_retarget_scale * eye_amp, 3)
         self.inner_pose_scale = round(self.inner_pose_scale * head_amp, 3)
         self.rig_roll_scale = round(self.rig_roll_scale * head_amp, 3)
         self.rig_yaw_px = round(self.rig_yaw_px * head_amp, 3)
@@ -161,6 +332,13 @@ class DriveAvatarResult:
     missed_frames: int
     fps: float
     elapsed_sec: float
+
+    @property
+    def hit_rate(self) -> float:
+        """驱动帧人脸有效检出命中率（0.0~1.0）。"""
+        if self.frame_count <= 0:
+            return 0.0
+        return round(max(0, self.frame_count - self.missed_frames) / self.frame_count, 3)
 
 
 def resolve_fl_root(fl_root: Path | None = None) -> Path:
@@ -203,6 +381,7 @@ def drive_avatar(
     side_by_side: Path | str | None = None,
     options: LivePortraitOptions | None = None,
     fl_root: Path | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> DriveAvatarResult:
     """调用独立隔离环境中的 FasterLivePortrait 将真人 1:1 唱歌视频迁移到虚拟形象上。"""
     avatar_p = Path(avatar_image).resolve() if avatar_image is not None else get_default_avatar_path().resolve()
@@ -222,10 +401,22 @@ def drive_avatar(
     py_exe = resolve_ml_python(root, optional=False)
     assert py_exe is not None
 
+    # 自动将宽幅/全身角色立绘裁切居中为 1:1 头像半身图，保证驱动面部关键点对准
+    prepared_avatar_p = avatar_p
+    temp_prepared: Path | None = None
+    try:
+        cand_crop = out_p.parent / f".{avatar_p.stem}_portrait_1x1.png"
+        prepared_avatar_p = prepare_avatar_portrait_square(avatar_p, cand_crop, target_size=768)
+        if prepared_avatar_p != avatar_p:
+            temp_prepared = prepared_avatar_p
+            console.print(f"[cyan]已自动将角色立绘构图裁切为 1:1 头像框[/cyan] ({avatar_p.name})")
+    except Exception:  # noqa: BLE001
+        prepared_avatar_p = avatar_p
+
     opts = options or LivePortraitOptions.from_preset(AvatarDrivePreset.CARTOON_HOOD)
     payload = asdict(opts)
     payload["preset"] = opts.preset.value
-    payload["avatar_path"] = str(avatar_p)
+    payload["avatar_path"] = str(prepared_avatar_p)
     payload["driving_video"] = str(driving_p)
     payload["audio_path"] = str(Path(audio_path).resolve()) if audio_path else None
     payload["out_video"] = str(out_p)
@@ -236,6 +427,8 @@ def drive_avatar(
         f"(预设: [bold]{opts.preset.value}[/bold], 输出: {opts.size}×{opts.size}, "
         f"头帽联动: [green]{'开启' if opts.enable_coupled_rig else '关闭'}[/green])..."
     )
+    if progress_cb is not None:
+        progress_cb(5, "加载虚拟形象驱动模型...")
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8", delete=False) as tf:
         json.dump(payload, tf, ensure_ascii=False, indent=2)
@@ -258,6 +451,13 @@ def drive_avatar(
             s = line.strip()
             if s.startswith("[LivePortrait]"):
                 console.print(f"  [dim]{s}[/dim]")
+                if progress_cb is not None:
+                    m_prog = re.search(r"(\d+)\s*/\s*(\d+)", s)
+                    if m_prog:
+                        cur_f = int(m_prog.group(1))
+                        tot_f = max(1, int(m_prog.group(2)))
+                        pct = min(96, max(10, int(10 + (cur_f / tot_f) * 85)))
+                        progress_cb(pct, f"虚拟人物口型与表情驱动中 ({cur_f}/{tot_f} 帧)")
             elif s.startswith("RESULT_JSON:"):
                 result_dict = json.loads(s[len("RESULT_JSON:") :])
             elif s:
@@ -269,6 +469,8 @@ def drive_avatar(
         if rc != 0 or result_dict is None:
             tail = "\n".join(last_lines[-15:])
             raise RuntimeError(f"FasterLivePortrait 驱动失败 (exit={rc}):\n{tail}")
+        if progress_cb is not None:
+            progress_cb(100, "虚拟人物驱动完成")
 
         return DriveAvatarResult(
             video_path=Path(result_dict["video_path"]),
@@ -280,3 +482,5 @@ def drive_avatar(
         )
     finally:
         cfg_json.unlink(missing_ok=True)
+        if temp_prepared is not None:
+            temp_prepared.unlink(missing_ok=True)

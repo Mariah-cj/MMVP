@@ -56,7 +56,7 @@ def export_jianying_draft(
     proj_dir = Path(project_dir).resolve()
     project = Project.load(proj_dir / "project.json")
     project.apply_orchestration_to_shots()
-    preset = get_canvas_preset(project.aspect_ratio)
+    preset = get_canvas_preset(project.aspect_ratio, layout_mode=project.style.layout_mode)
 
     folder_name = draft_name or f"Singsing_{project.title}"
     draft_dir = Path(out_draft_dir).resolve() if out_draft_dir else (proj_dir / "output" / "jianying_draft")

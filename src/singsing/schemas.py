@@ -41,6 +41,8 @@ class FramePosition(str, Enum):
     BOTTOM_LEFT = "bottom_left"  # 左下黄金区（经典主歌位）
     BOTTOM_RIGHT = "bottom_right"  # 右下安全区（让位左侧故事主体）
     BOTTOM_CENTER = "bottom_center"  # 下方居中位（倾诉聚焦）
+    TOP_LEFT = "top_left"  # 左上角精致画中画（避开中下主体与字幕）
+    TOP_RIGHT = "top_right"  # 右上角精致画中画（避开中下主体与字幕）
     CENTER_FOCUS = "center_focus"  # 副歌居中放大特写（含拍立得相框）
     HIDDEN = "hidden"  # 纯故事空镜（平滑淡出隐藏）
 
@@ -157,8 +159,11 @@ class SingerConfig(BaseModel):
     source_video: str | None = Field(default=None, description="已裁成 1:1 或原始自拍唱歌视频（相对路径）")
     avatar_image: str | None = Field(default=None, description="定稿的固定日系手绘虚拟形象（Level 4）")
     driven_video: str | None = Field(default=None, description="同步虚拟人像动作视频（优先于 source_video）")
+    side_by_side_video: str | None = Field(default=None, description="真人 vs 虚拟人物左右同屏对比核验视频相对路径")
     clip_start: float = Field(default=0.0, ge=0.0, description="歌手视频同步起播偏移（秒），确保与音频零漂移")
     lip_amplitude: float = Field(default=1.0, ge=0.3, le=2.0, description="创作者可调口型开合幅度倍率")
+    expression_amplitude: float = Field(default=1.25, ge=0.3, le=2.0, description="创作者可调面部表情生动幅度倍率")
+    eye_blink_amplitude: float = Field(default=1.0, ge=0.0, le=2.0, description="创作者可调眨眼与眉眼幅度倍率")
     head_motion_amplitude: float = Field(default=1.0, ge=0.0, le=2.0, description="创作者可调头动与帽饰摆动幅度倍率")
     polaroid_caption: str = Field(default="♪ 我记得", description="拍立得相框底部手写小字")
     top_capsule_text: str | None = Field(default="♪ 我记得", description="顶部极简半透明曲名胶囊文字")
@@ -170,6 +175,25 @@ class StyleConfig(BaseModel):
     style_name: str = Field(default="japanese_healing_watercolor")
 
     # 独立歌手相框复合图层参数（系列 02）
+    layout_mode: Literal["corner_pip", "split_stage"] = Field(
+        default="corner_pip",
+        description="画面防遮挡构图预设：corner_pip 为角落精致画中画（默认不遮挡画面中央），split_stage 为上下分屏零遮挡",
+    )
+    frame_position_override: Literal[
+        "auto",
+        "bottom_left",
+        "bottom_right",
+        "bottom_center",
+        "top_left",
+        "top_right",
+        "hidden",
+    ] = Field(
+        default="auto",
+        description="工作台快捷人物相框位置覆盖（auto 沿用各镜动态编排，其余锁定至指定位置或隐藏）",
+    )
+    frame_scale: float = Field(default=1.0, ge=0.6, le=1.35, description="人物相框全局缩放倍率")
+    frame_offset_x: int = Field(default=0, ge=-240, le=240, description="人物相框水平精细偏移（像素）")
+    frame_offset_y: int = Field(default=0, ge=-240, le=240, description="人物相框垂直精细偏移（像素）")
     show_polaroid: bool = Field(default=True, description="是否启用独立歌手拍立得相框图层")
     show_vinyl: bool = Field(default=True, description="是否在拍立得右侧探出半张黑胶唱片")
     vinyl_spin_rpm: float = Field(default=2.8, ge=0.0, le=15.0, description="黑胶唱片缓慢旋转速度（RPM，0 静止）")

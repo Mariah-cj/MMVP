@@ -41,6 +41,36 @@ STYLE_ANCHOR_EN = (
 # 注意：更具体的复合意象（如 剪刀/站在一起）放前面，避免被通用词（如 行李）提前拦截
 _IMAGERY_RULES: list[tuple[tuple[str, ...], str, str, str]] = [
     (
+        ("故去", "路上", "遇到", "多年", "相遇"),
+        "薄雾柔和的林荫小路尽头，温暖晨光里浮现一位熟悉而温柔的远去故人身影，微风拂动路旁草叶与光尘",
+        "soft misty sunlit tree-lined path, gentle warm morning light revealing a familiar graceful silhouette ahead on the road, drifting golden dust motes and swaying roadside grass",
+        "#D8C7AE",
+    ),
+    (
+        ("马尾", "年轻", "长发", "发丝", "扎着"),
+        "暖金色逆光微风中，一位年轻女子扎着轻盈的过肩马尾静立光晕中，柔和发丝与衣角随风轻轻飘扬",
+        "warm golden backlit watercolor meadow, graceful young woman with flowing shoulder-length ponytail seen in gentle side profile, wind softly lifting hair strands and light dress hem",
+        "#EAC9A6",
+    ),
+    (
+        ("露出", "笑", "微笑", "眼神", "温柔"),
+        "柔和暖杏光斑洒在熟悉的窗台与微风花影间，剪影回眸扬起温暖治愈的弧度，金色阳光如涟漪散开",
+        "warm apricot sunlight dappled through breezy flower petals, gentle silhouette turning slightly in glowing sunlit halo with serene warm smile ambiance, floating golden bokeh light",
+        "#F5D4A0",
+    ),
+    (
+        ("成长", "故事", "讲了", "小时候", "童年", "牵手"),
+        "暖黄旧街巷与斑驳树影间，大小两个温暖背影沿着记忆长路并肩缓步前行，泛黄相片般的记忆光瓣飘起",
+        "nostalgic golden-hour quiet lane beneath dappled tree shade, mother and child silhouettes walking hand in hand along memory path, glowing sepia petals and drifting warm light",
+        "#E9C298",
+    ),
+    (
+        ("墓碑", "名字", "永恒", "石碑"),
+        "宁静青蓝暮色山坡上，刻满思念印记的石碑前摆放着一束淡白野花，温柔星光与萤火缓缓升向天际",
+        "quiet misty hillside at twilight, weathered stone memorial framed by soft white wildflowers and warm candle glow, delicate luminous fireflies rising toward deep starry sky",
+        "#7E8FB8",
+    ),
+    (
         ("剪刀", "站在一起", "告别", "同行", "人群", "桥"),
         "暖米与淡琥珀晨雾石桥边，几个温柔小巧的背影剪影静立光晕中，轻盈丝带与光尘随风升空",
         "warm ivory and misty amber watercolor morning sky, quiet misty stone bridge with gentle distant back-view silhouettes, weightless glowing ribbons and dust motes drifting upward",
@@ -447,17 +477,14 @@ def _call_director_target(project: Project, target: LLMRouteTarget) -> dict:
     ]
     system_prompt = (
         "你是资深日系治愈水彩手绘 MV 视觉导演。请为每个分镜输出严格 JSON 对象：\n"
-        '{"story_concept":"全片一句话视觉意境","character_card_en":"英文固定人物外观锚点（如衣着颜色、发型、远景背影特征）","shots":[{"id":"shot_01","scene_description_zh":"...","prompt_en":"...","mood_color":"#RRGGBB","camera_motion":"zoom_in|zoom_out|pan_left|pan_right"}]}\n'
-        "构图与提示词硬性约束（用于 Stable Diffusion / SSD-1B 生图）：\n"
-        "1. 9:16 竖屏留白：上方 48%+ 必须描写大片通透天空/云海/余晖留白，主体景物压在中下 35%~65%；\n"
-        "2. 相框对侧构图：前景相框已经放了唱歌主角（如小猪），因此背景原画禁止画猪或正脸特写，只画回忆意境景物与远景背影！且严格遵循：frame_position=stage_center 且无歌词时只画极简空白水彩纸（minimalist blank cream watercolor paper wash, empty center）；"
-        "bottom_left 时主体放右侧（focal subject on lower-right third, uncluttered clean lower-left）；"
-        "bottom_right 时主体放左侧（focal subject on lower-left third, uncluttered clean lower-right）；"
-        "center_focus 时居中留足天空星光与远景地平线（symmetrical vast luminous sky upper 60 percent, calm distant horizon lower third）；\n"
-        "3. 全局角色外观连续性：若输入了 character_card_zh，必须自动提炼英文固定角色外观锚点并保持所有非空白分镜的 prompt_en 人物外观完全一致；\n"
-        "4. 主题紧扣 story_concept（例如和母亲有关的记忆：轻舟与小提灯、母亲撑伞或牵手剪影、温暖窗灯、山坡风中的蒲公英、石桥告别光尘等），每镜各不相同且富诗意；\n"
-        "5. prompt_en 必须用纯英文撰写，35~60 个词，必须包含 Japanese healing watercolor illustration, Studio Ghibli pastel wash, delicate brown ink linework, cold-press paper texture，且禁止出现任何 'no ...' 否定词或猪字样。\n"
-        "参考示例：\"full bleed Japanese healing watercolor illustration on cold-press paper, vast warm apricot sky upper half empty space, small distant mother and child back-view silhouettes walking toward warm glowing cottage on lower-right third, delicate brown ink linework, Studio Ghibli pastel wash, clean misty lower-left\"。\n"
+        '{"story_concept":"全片一句话视觉意境","character_card_en":"英文固定人物外观锚点（如衣着颜色、发型、远景背影特征）","shots":[{"id":"shot_01","scene_description_zh":"...","prompt_en":"...","i2v_prompt":"...","mood_color":"#RRGGBB","camera_motion":"zoom_in|zoom_out|pan_left|pan_right"}]}\n'
+        "构图、歌词绑定与提示词硬性约束（用于生图与图生视频 I2V）：\n"
+        "1. 【逐句歌词严格对应 + 零重复】：每一镜的 scene_description_zh、prompt_en 与 i2v_prompt 必须紧扣本镜 lyric_text 的真实具体意象与剧情推进！严禁不同镜头复制粘贴或套用相同描述，每镜必须有截然不同的场景道具、人物动作、景别与光影变化；\n"
+        "2. 9:16 竖屏留白：上方 45%+ 描写通透天空/云海/星河留白，核心故事主体安排在画面中上部至中下部视觉中心区（避开最底端角落小相框）；\n"
+        "3. 前景相框已经放了唱歌主角，因此背景原画禁止画猪或大头自拍特写，只画与歌词呼应的回忆故事场景、道具细节与诗意远景/背影人物！frame_position=stage_center 且无歌词时只画极简空白水彩纸（minimalist blank cream watercolor paper wash, empty center）；\n"
+        "4. 全局角色外观连续性：若输入了 character_card_zh，提炼英文固定角色外观锚点并保持所有非空白分镜的人物服装/发型特征一致；\n"
+        "5. prompt_en 必须纯英文撰写（35~60 词），包含 Japanese healing watercolor illustration, Studio Ghibli pastel wash, delicate brown ink linework, cold-press paper texture，严禁出现 'no ...' 否定词或 pig/piglet；\n"
+        "6. i2v_prompt 必须用纯英文撰写（18~35 词），明确写出肉眼清晰可见的动态运动（如人物行走/转头/挥手、发丝与衣角随风明显飘动、云海流动、花瓣/星光粒子飘升、镜头平滑推拉/横摇），严禁只写微弱静止动作。\n"
         "只返回纯 JSON，不要包含 Markdown 代码块。"
     )
     user_prompt = json.dumps(
@@ -466,6 +493,7 @@ def _call_director_target(project: Project, target: LLMRouteTarget) -> dict:
             "artist": project.artist,
             "story_concept": project.story_concept,
             "character_card_zh": project.character_card_zh,
+            "full_lyrics_context": [s["lyric_text"] for s in shots_brief if s["lyric_text"]],
             "shots": shots_brief,
         },
         ensure_ascii=False,
@@ -557,6 +585,7 @@ def direct_project_storyboard(
     updated = 0
     skipped = 0
     total = len(project.shots)
+    seen_zh_norm: set[str] = set()
     for idx, shot in enumerate(project.shots):
         if shot.locked and not overwrite_locked:
             skipped += 1
@@ -564,19 +593,40 @@ def direct_project_storyboard(
 
         llm_item = llm_map.get(shot.id)
         if llm_item:
-            shot.scene_description_zh = str(llm_item.get("scene_description_zh") or shot.scene_description_zh)
-            raw_prompt_en = str(llm_item.get("prompt_en") or shot.prompt_en)
-            if not raw_prompt_en.strip() and shot.scene_description_zh.strip():
-                raw_prompt_en = translate_zh_to_prompt_en(
-                    shot.scene_description_zh,
-                    kind="scene",
-                    offline=offline,
-                    provider=provider,
-                    model=model,
+            cand_zh = str(llm_item.get("scene_description_zh") or shot.scene_description_zh).strip()
+            norm_zh = re.sub(r"\s+", "", cand_zh)
+            is_dup = bool(norm_zh and (shot.lyric_text or "").strip() and norm_zh in seen_zh_norm)
+            if is_dup:
+                # 拦截云端小模型跨镜复制粘贴雷同文案，自动切回逐句歌词差异化生成
+                desc_zh, prompt_en, color = _offline_direct_shot(
+                    shot,
+                    idx,
+                    total,
+                    story_concept=project.story_concept,
+                    character_card_zh=project.character_card_zh,
+                    character_card_en=derived_character_en,
                 )
-            shot.prompt_en = _inject_character_card(raw_prompt_en, derived_character_en, shot)
-            if llm_item.get("mood_color"):
-                shot.mood_color = str(llm_item["mood_color"])
+                if re.sub(r"\s+", "", desc_zh) in seen_zh_norm and (shot.lyric_text or "").strip():
+                    desc_zh = f"紧扣「{shot.lyric_text.strip()}」：{desc_zh}"
+                shot.scene_description_zh = desc_zh
+                shot.prompt_en = prompt_en
+                shot.mood_color = color
+            else:
+                shot.scene_description_zh = cand_zh
+                raw_prompt_en = str(llm_item.get("prompt_en") or shot.prompt_en)
+                if not raw_prompt_en.strip() and shot.scene_description_zh.strip():
+                    raw_prompt_en = translate_zh_to_prompt_en(
+                        shot.scene_description_zh,
+                        kind="scene",
+                        offline=offline,
+                        provider=provider,
+                        model=model,
+                    )
+                shot.prompt_en = _inject_character_card(raw_prompt_en, derived_character_en, shot)
+                if llm_item.get("mood_color"):
+                    shot.mood_color = str(llm_item["mood_color"])
+                if llm_item.get("i2v_prompt") and str(llm_item["i2v_prompt"]).strip():
+                    shot.i2v_prompt = str(llm_item["i2v_prompt"]).strip()
             cm = llm_item.get("camera_motion")
             if cm in {m.value for m in CameraMotion}:
                 shot.camera_motion = CameraMotion(cm)
@@ -589,9 +639,15 @@ def direct_project_storyboard(
                 character_card_zh=project.character_card_zh,
                 character_card_en=derived_character_en,
             )
+            if re.sub(r"\s+", "", desc_zh) in seen_zh_norm and (shot.lyric_text or "").strip():
+                desc_zh = f"呼应「{shot.lyric_text.strip()}」：{desc_zh}"
             shot.scene_description_zh = desc_zh
             shot.prompt_en = prompt_en
             shot.mood_color = color
+
+        final_norm = re.sub(r"\s+", "", shot.scene_description_zh or "")
+        if final_norm and (shot.lyric_text or "").strip():
+            seen_zh_norm.add(final_norm)
         if shot.seed is None:
             shot.seed = 202600 + (idx + 1) * 17
         updated += 1

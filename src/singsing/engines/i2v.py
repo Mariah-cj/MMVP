@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -30,7 +30,7 @@ from singsing.llm_policy import (
     ZHIPU_FREE_VIDEO_MODELS,
     validate_model_access,
 )
-from singsing.schemas import Project, Shot, VisualMode
+from singsing.schemas import CameraMotion, Project, Shot, VisualMode
 
 console = Console()
 
@@ -43,6 +43,69 @@ class I2VGenResult:
     skipped: list[str]
     fallback_static: list[str]
     backend: str
+
+
+_MOTION_CAMERA_MAP: dict[CameraMotion, str] = {
+    CameraMotion.ZOOM_IN: "smooth cinematic dolly-in camera advancing forward",
+    CameraMotion.ZOOM_OUT: "slow graceful camera pull-back revealing expansive scenery",
+    CameraMotion.PAN_LEFT: "smooth sweeping camera panning left across the landscape",
+    CameraMotion.PAN_RIGHT: "smooth sweeping camera panning right across the landscape",
+    CameraMotion.PAN_UP: "gentle upward camera tilt rising toward the luminous sky",
+    CameraMotion.STATIC: "gentle floating parallax camera drift with lively environmental motion",
+}
+
+_ACTION_MOTION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("马尾", "长发", "发丝", "女子", "年轻", "女孩", "ponytail", "hair", "woman", "girl"),
+        "flowing hair strands and dress hem swaying visibly in the breeze, gentle graceful turn",
+    ),
+    (
+        ("笑", "微笑", "回头", "回眸", "smile", "turning"),
+        "warm sunlight ripples shimmering across face and petals drifting steadily through air",
+    ),
+    (
+        ("路", "走", "前行", "牵手", "背影", "walk", "path", "lane", "bridge", "hand"),
+        "silhouettes walking forward gently along the path while tree leaves and sunlit dust sway",
+    ),
+    (
+        ("星", "夜", "月", "萤火", "墓碑", "star", "milky", "night", "firefl", "twilight"),
+        "twinkling starlight, glowing fireflies rising steadily upward and soft night clouds drifting",
+    ),
+    (
+        ("水", "湖", "河", "海", "船", "舟", "lake", "river", "sea", "boat"),
+        "shimmering water ripples flowing across surface, gentle boat gliding forward in mist",
+    ),
+    (
+        ("云", "风", "草", "花", "树", "蒲公英", "cloud", "wind", "grass", "petal", "dandelion"),
+        "drifting watercolor clouds, swaying meadow grass and luminous floating petals sweeping across frame",
+    ),
+)
+
+
+def synthesize_i2v_prompt(shot: Shot) -> str:
+    """结合分镜已填动态提示词、运镜意图与画面主体动词，合成具备明显动态幅度的 I2V 运动指令。"""
+    if shot.i2v_prompt and shot.i2v_prompt.strip():
+        return shot.i2v_prompt.strip()
+
+    cam_phrase = _MOTION_CAMERA_MAP.get(shot.camera_motion, _MOTION_CAMERA_MAP[CameraMotion.ZOOM_IN])
+    combined_ctx = f"{shot.scene_description_zh} {shot.lyric_text} {shot.prompt_en}".lower()
+    action_parts: list[str] = []
+    for kws, phrase in _ACTION_MOTION_RULES:
+        if any(k in combined_ctx for k in kws):
+            action_parts.append(phrase)
+            if len(action_parts) >= 2:
+                break
+    if not action_parts:
+        action_parts.append(
+            "drifting painted clouds, swaying foliage, floating golden light particles and visible atmospheric movement"
+        )
+
+    subject_brief = ", ".join(seg.strip() for seg in (shot.prompt_en or "").split(",")[:3] if seg.strip())
+    parts = [cam_phrase, *action_parts]
+    if subject_brief:
+        parts.append(subject_brief)
+    parts.append("fluid cinematic hand-drawn animation motion, smooth natural continuous movement")
+    return ", ".join(parts)
 
 
 def _encode_image_data_uri(img_path: Path) -> str:
@@ -69,9 +132,9 @@ def _submit_and_poll_zhipu_video(
     submit_url = f"{base}/videos/generations"
     payload = {
         "model": safe_model,
-        "prompt": prompt or "gentle breathing breeze, soft sunlit shimmer, subtle camera drift",
+        "prompt": prompt or "smooth cinematic dolly-in camera, drifting clouds, floating golden particles and visible animated motion",
         "image_url": _encode_image_data_uri(image_path),
-        "quality": "speed",
+        "quality": os.environ.get("SINGSING_I2V_QUALITY", "speed").strip() or "speed",
     }
     req = urllib.request.Request(
         submit_url,
@@ -134,6 +197,7 @@ def generate_i2v_clips(
     backend: Literal["auto", "zhipu"] = "auto",
     video_model: str | None = None,
     force: bool = False,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> I2VGenResult:
     """按需为标记了 `VisualMode.I2V_CLIP` 的分镜生成动态视频短片，任意单镜失败自动回退静态原画。"""
     load_dotenv(override=False)
@@ -162,6 +226,14 @@ def generate_i2v_clips(
     skipped: list[str] = []
     fallback_static: list[str] = []
 
+    eligible_shots = [
+        s
+        for s in project.shots
+        if (target_set is None or s.id in target_set) and s.visual_mode == VisualMode.I2V_CLIP
+    ]
+    total_eligible = max(1, len(eligible_shots))
+    done_eligible = 0
+
     for shot in project.shots:
         if target_set is not None and shot.id not in target_set:
             continue
@@ -172,27 +244,35 @@ def generate_i2v_clips(
             if target_set is not None:
                 raise ShotLockedError(f"[ERR_SHOT_LOCKED] 分镜 {shot.id} 已锁定，请先解锁后再生成动态短片。")
             skipped.append(shot.id)
+            done_eligible += 1
             continue
 
         out_mp4 = shots_dir / f"{shot.id}_i2v.mp4"
         if out_mp4.exists() and not force and target_set is None:
             shot.video_path = out_mp4.relative_to(proj_dir).as_posix()
             skipped.append(shot.id)
+            done_eligible += 1
             continue
 
         if not shot.image_path or not (proj_dir / shot.image_path).exists():
             console.print(f"[yellow]分镜 {shot.id} 尚无基础静态原画，保留静态模式等待先生成原画。[/yellow]")
             shot.video_path = None
             fallback_static.append(shot.id)
+            done_eligible += 1
             continue
 
         if not zhipu_key:
             console.print(f"[yellow]未配置 ZHIPU_API_KEY，分镜 {shot.id} 自动安全回退至静态 2.5D 运镜。[/yellow]")
             shot.video_path = None
             fallback_static.append(shot.id)
+            done_eligible += 1
             continue
 
-        prompt = shot.i2v_prompt.strip() or f"{shot.prompt_en}, gentle healing motion, subtle breeze and soft light"
+        prompt = synthesize_i2v_prompt(shot)
+        shot.i2v_prompt = prompt
+        if progress_cb is not None:
+            pct = min(95, int((done_eligible / total_eligible) * 90) + 5)
+            progress_cb(pct, f"生成动态短片 {shot.id} ({done_eligible + 1}/{total_eligible})...")
         try:
             console.print(f"[cyan]正在按需生成动态短片[/cyan] {shot.id} ({chosen_backend})...")
             _submit_and_poll_zhipu_video(
@@ -213,6 +293,11 @@ def generate_i2v_clips(
             )
             shot.video_path = None
             fallback_static.append(shot.id)
+        finally:
+            done_eligible += 1
+            if progress_cb is not None:
+                pct = min(98, int((done_eligible / total_eligible) * 95))
+                progress_cb(pct, f"动态短片进度 ({done_eligible}/{total_eligible})")
 
     project.save(pj_path)
     return I2VGenResult(
